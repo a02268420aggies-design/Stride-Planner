@@ -1885,8 +1885,6 @@ export default function Home() {
   const [newTaskRecurringFrequency, setNewTaskRecurringFrequency] = useState<RecurrenceFrequency>("weekly");
   const [newTaskRecurringDays, setNewTaskRecurringDays] = useState<number[]>([]);
   const [newTaskRecurringEnd, setNewTaskRecurringEnd] = useState("");
-  const [newTaskShowOnWeek, setNewTaskShowOnWeek] = useState(true);
-  const [newTaskShowOnMonth, setNewTaskShowOnMonth] = useState(true);
 
   const [waterJustCompleted, setWaterJustCompleted] = useState(false);
   const [archivedFlashId, setArchivedFlashId] = useState<string | null>(null);
@@ -2927,7 +2925,6 @@ export default function Home() {
     setNewTagCategory(lastSelectedCategory || "general");
     setIsCreatingTag(false); setIsPaletteOpen(false);
     setNewTaskIsRecurring(false); setNewTaskRecurringFrequency("weekly"); setNewTaskRecurringDays([]); setNewTaskRecurringEnd("");
-    setNewTaskShowOnWeek(true); setNewTaskShowOnMonth(true);
   };
 
   const scheduleTaskToDay = (masterTask: MasterTask, targetDateKey: string) => {
@@ -3661,7 +3658,11 @@ export default function Home() {
                              {renderTagDot(task.tag_id)}
                              {(task.is_goal || (goalsTagId && task.tag_id === goalsTagId)) && <Target className="w-3.5 h-3.5 text-brand-sage" />}
                              {task.is_priority && <Star className="w-3.5 h-3.5 text-brand-sage fill-brand-sage" />}
-                             {isRecurringInstance(task) && <Repeat className="w-3 h-3 text-brand-sage" title="Recurring task" />}
+                             {isRecurringInstance(task) && (
+                               <span title="Recurring task" className="inline-flex shrink-0">
+                                 <Repeat className="w-3 h-3 text-brand-sage" />
+                               </span>
+                             )}
                            </div>
                            <span className={cn("text-sm font-semibold leading-snug text-zinc-800 dark:text-zinc-200 ml-2", task.is_done && "line-through text-zinc-400 dark:text-zinc-500")}>
                              {task.title || task.text || task.name || task.label || "Untitled Task"}
@@ -5876,7 +5877,11 @@ export default function Home() {
                               <div className="flex-1 flex flex-col min-w-0">
                                 <span className={cn("text-foreground text-lg transition-all duration-200 select-none leading-tight mt-0.5 cursor-pointer hover:text-brand-navy dark:hover:text-brand-sage flex items-center gap-1.5", task.is_done && "line-through text-zinc-400 dark:text-zinc-600")} onClick={() => openTaskEditor(task)}>
                                   <span className="truncate">{task.title || task.text || task.name || task.label || "Untitled Task"}</span>
-                                  {isRecurringInstance(task) && <Repeat className="w-3.5 h-3.5 text-brand-sage shrink-0" title="Recurring task" />}
+                                  {isRecurringInstance(task) && (
+                                    <span title="Recurring task" className="inline-flex shrink-0">
+                                      <Repeat className="w-3.5 h-3.5 text-brand-sage" />
+                                    </span>
+                                  )}
                                 </span>
                                 {task.time && (
                                   <span className={cn(
@@ -6046,7 +6051,11 @@ export default function Home() {
                                 <div className="flex-1 flex flex-col cursor-pointer overflow-hidden min-w-0">
                                   <span className={cn("text-foreground text-lg transition-colors duration-200 select-none leading-tight cursor-pointer hover:text-brand-navy dark:hover:text-brand-sage flex items-center gap-1.5", task.is_done && "line-through text-zinc-400 dark:text-zinc-600")} onClick={() => openTaskEditor(task)}>
                                     <span className="truncate">{task.title || task.text || task.name || task.label || "Untitled Task"}</span>
-                                    {isRecurringInstance(task) && <Repeat className="w-3.5 h-3.5 text-brand-sage shrink-0" title="Recurring task" />}
+                                    {isRecurringInstance(task) && (
+                                    <span title="Recurring task" className="inline-flex shrink-0">
+                                      <Repeat className="w-3.5 h-3.5 text-brand-sage" />
+                                    </span>
+                                  )}
                                   </span>
                                   {task.time && (
                                     <span className={cn(
@@ -6180,7 +6189,11 @@ export default function Home() {
                             </div>
                             <span className={cn("text-base transition-all flex-1 cursor-pointer hover:text-brand-navy dark:hover:text-brand-sage flex items-center gap-1.5", task.is_done ? "line-through text-zinc-400" : "text-zinc-700 dark:text-zinc-300")} onClick={() => openTaskEditor(task)}>
                               <span className="truncate">{task.title || task.text || task.name || task.label || "Untitled Task"}</span>
-                              {isRecurringInstance(task) && <Repeat className="w-3.5 h-3.5 text-brand-sage shrink-0" title="Recurring task" />}
+                              {isRecurringInstance(task) && (
+                                <span title="Recurring task" className="inline-flex shrink-0">
+                                  <Repeat className="w-3.5 h-3.5 text-brand-sage" />
+                                </span>
+                              )}
                             </span>
                             <button onClick={() => removeDayTask(task.id, task.master_id, dateKey, task)} className="opacity-0 group-hover:opacity-100 p-1.5 hover:bg-zinc-100 dark:hover:bg-zinc-800 rounded-md transition-all"><Trash2 className="w-4 h-4 text-zinc-400 hover:text-red-500" /></button>
                           </ReorderableListItem>

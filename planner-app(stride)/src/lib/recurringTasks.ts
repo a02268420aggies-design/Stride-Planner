@@ -257,27 +257,54 @@ export function deleteRecurringRule(
   return rules.filter((rule) => rule.id !== ruleId);
 }
 
+type RawRecurringRecord = {
+  id?: unknown;
+  text?: unknown;
+  title?: unknown;
+  name?: unknown;
+  label?: unknown;
+  tag_id?: unknown;
+  time?: unknown;
+  notes?: unknown;
+  isStarred?: unknown;
+  isPriority?: unknown;
+  is_priority?: unknown;
+  is_goal?: unknown;
+  startDate?: unknown;
+  frequency?: unknown;
+  daysOfWeek?: unknown;
+  endDate?: unknown;
+  completedDates?: unknown;
+  deletedDates?: unknown;
+  showOnWeek?: unknown;
+  showOnMonth?: unknown;
+};
+
 function normalizeRecurringRule(
-  raw: any,
+  rawInput: unknown,
   fallbackStartDate: string,
   legacyCompletedMap?: Record<string, boolean>
 ): RecurringTask {
-  const isPriority = Boolean(raw?.isPriority ?? raw?.isStarred ?? raw?.is_priority);
+  const raw: RawRecurringRecord =
+    rawInput && typeof rawInput === "object" ? (rawInput as RawRecurringRecord) : {};
+  const isPriority = Boolean(raw.isPriority ?? raw.isStarred ?? raw.is_priority);
   const validFrequency: RecurrenceFrequency =
-    raw?.frequency === "daily" ||
-    raw?.frequency === "weekly" ||
-    raw?.frequency === "biweekly" ||
-    raw?.frequency === "monthly"
+    raw.frequency === "daily" ||
+    raw.frequency === "weekly" ||
+    raw.frequency === "biweekly" ||
+    raw.frequency === "monthly"
       ? raw.frequency
       : "weekly";
 
   const completedDatesSet = new Set<string>(
-    Array.isArray(raw?.completedDates)
-      ? raw.completedDates.filter((d: unknown) => typeof d === "string" && parseLocalDateParts(d))
+    Array.isArray(raw.completedDates)
+      ? raw.completedDates.filter(
+          (d): d is string => typeof d === "string" && parseLocalDateParts(d) !== null
+        )
       : []
   );
 
-  if (legacyCompletedMap && raw?.id) {
+  if (legacyCompletedMap && typeof raw.id === "string" && raw.id) {
     const prefix = `recur_${raw.id}_`;
     for (const [k, done] of Object.entries(legacyCompletedMap)) {
       if (done && k.startsWith(prefix)) {
@@ -289,32 +316,46 @@ function normalizeRecurringRule(
     }
   }
 
-  const deletedDates = Array.isArray(raw?.deletedDates)
+  const deletedDates = Array.isArray(raw.deletedDates)
     ? Array.from(
         new Set<string>(
-          raw.deletedDates.filter((d: unknown) => typeof d === "string" && parseLocalDateParts(d))
+          raw.deletedDates.filter(
+            (d): d is string => typeof d === "string" && parseLocalDateParts(d) !== null
+          )
         )
       )
     : [];
 
+  const startDate =
+    typeof raw.startDate === "string" && parseLocalDateParts(raw.startDate)
+      ? raw.startDate
+      : fallbackStartDate;
+  const endDate =
+    typeof raw.endDate === "string" && parseLocalDateParts(raw.endDate)
+      ? raw.endDate
+      : undefined;
+  const daysOfWeek = Array.isArray(raw.daysOfWeek)
+    ? raw.daysOfWeek.filter((d): d is number => typeof d === "number")
+    : undefined;
+
   return {
-    id: String(raw?.id || `rt_${Date.now()}_${Math.random()}`),
-    text: String(raw?.text || raw?.title || raw?.name || raw?.label || "Untitled"),
-    tag_id: raw?.tag_id || undefined,
-    time: raw?.time || undefined,
-    notes: raw?.notes || undefined,
-    isStarred: Boolean(raw?.isStarred ?? isPriority),
+    id: typeof raw.id === "string" && raw.id ? raw.id : `rt_${Date.now()}_${Math.random()}`,
+    text: String(raw.text || raw.title || raw.name || raw.label || "Untitled"),
+    tag_id: typeof raw.tag_id === "string" && raw.tag_id ? raw.tag_id : undefined,
+    time: typeof raw.time === "string" && raw.time ? raw.time : undefined,
+    notes: typeof raw.notes === "string" && raw.notes ? raw.notes : undefined,
+    isStarred: Boolean(raw.isStarred ?? isPriority),
     isPriority,
     is_priority: isPriority,
-    is_goal: Boolean(raw?.is_goal),
-    startDate: parseLocalDateParts(raw?.startDate) ? raw.startDate : fallbackStartDate,
+    is_goal: Boolean(raw.is_goal),
+    startDate,
     frequency: validFrequency,
-    daysOfWeek: Array.isArray(raw?.daysOfWeek) ? raw.daysOfWeek : undefined,
-    endDate: parseLocalDateParts(raw?.endDate) ? raw.endDate : undefined,
+    daysOfWeek,
+    endDate,
     completedDates: Array.from(completedDatesSet),
     deletedDates,
-    showOnWeek: raw?.showOnWeek ?? true,
-    showOnMonth: raw?.showOnMonth ?? true,
+    showOnWeek: typeof raw.showOnWeek === "boolean" ? raw.showOnWeek : true,
+    showOnMonth: typeof raw.showOnMonth === "boolean" ? raw.showOnMonth : true,
   };
 }
 
