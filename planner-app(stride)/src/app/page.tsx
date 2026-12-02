@@ -6,7 +6,39 @@ import { ConcentricRings } from "@/components/ConcentricRings";
 import { cn } from "@/lib/utils";
 import confetti from "canvas-confetti";
 import { motion, AnimatePresence, Reorder, useDragControls } from "framer-motion";
-import { ChevronLeft, ChevronRight, ChevronDown, CalendarDays, Star, Library, Plus, ArrowRightToLine, CheckCircle2, X, Trash2, Tag, Clock, Calendar as CalendarIcon, AlignLeft, Utensils, Edit3, Palette, Droplets, Footprints, Search, Inbox, Filter, List, ListOrdered, CheckSquare, Bell, PackageCheck, RotateCcw, Maximize, Target, LineChart, ShoppingCart, ShoppingBag, Sparkles, FolderUp, GripVertical, Folder, Settings2, SlidersHorizontal, Repeat } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronDown, CalendarDays, Star, Library, Plus, ArrowRightToLine, CheckCircle2, X, Trash2, Tag, Clock, Calendar as CalendarIcon, AlignLeft, Utensils, Edit3, Palette, Droplets, Footprints, Search, Inbox, Filter, List, ListOrdered, CheckSquare, Bell, PackageCheck, RotateCcw, Maximize, Target, LineChart, ShoppingCart, ShoppingBag, Sparkles, FolderUp, GripVertical, Folder, Settings, Settings2, SlidersHorizontal, Repeat, Loader2 } from "lucide-react";
+import type { User } from "@supabase/supabase-js";
+import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
+import { AuthGate } from "@/components/AuthGate";
+import { LocalMigrationModal } from "@/components/LocalMigrationModal";
+import { SettingsModal } from "@/components/SettingsModal";
+import {
+  DEFAULT_CATEGORIES,
+  DEFAULT_TAGS,
+  fetchAllPlannerData,
+  prepareImportSnapshot,
+  readLocalPlannerSnapshot,
+  regenerateUserApiKey,
+  serializeSnapshotToTables,
+  syncTableDiffs,
+  type LocalStorageSummary,
+  type SerializedTables,
+} from "@/lib/supabase/sync";
+import type {
+  CategoryItem,
+  DayTasks,
+  DeletedTask,
+  GroceryItem,
+  GroceryStoreWeek,
+  MasterTask,
+  MealEntry,
+  MealItem,
+  MealType,
+  PlannerSnapshot,
+  TagItem,
+  TaskData,
+  TaskItem,
+} from "@/lib/plannerTypes";
 import {
   RecurringTask,
   RecurrenceFrequency,
@@ -25,34 +57,6 @@ import {
 } from "@/lib/recurringTasks";
 
 
-
-type TagItem = { id: string; name: string; color: string; category_id?: string; };
-type CategoryItem = { id: string; name: string; };
-type MasterTask = { id: string; text?: string; title?: string; name?: string; label?: string; is_priority: boolean; is_goal?: boolean; tag_id?: string; due_date?: string; dueDate?: string; time?: string; notes?: string; reminderTime?: string; isReminderActive?: boolean; nudgeDate?: string; };
-type TaskItem = NormalTaskItem & {
-  isRecurringInstance?: boolean;
-  recurringRuleId?: string;
-  completed?: boolean;
-  isStarred?: boolean;
-  isPriority?: boolean;
-};
-type DeletedTask = MasterTask & { deletedAt: string; };
-
-type MealType = "B" | "L" | "D" | "S";
-type MealEntry = { id: string; type: MealType; text?: string; title?: string; name?: string; label?: string; };
-type MealItem = { id: string; name: string; type: MealType; ingredients: string[]; planCount?: number; };
-type GroceryItem = { id: string; name: string; isGhost: boolean; is_bought: boolean; sourceMealId?: string };
-type GroceryStoreWeek = { items: GroceryItem[]; dismissedGhosts: string[] };
-
-type DayTasks = {
-  items: TaskItem[];
-  meals: MealEntry[];
-  water: number;
-  steps: string;
-  step_goal: string;
-  notes: string;
-};
-type TaskData = Record<string, DayTasks>;
 
 const getDateKey = (date: Date) => formatLocalDateKey(date);
 
@@ -2061,6 +2065,342 @@ export default function Home() {
     try { localStorage.setItem('stride-weekly-goal-hits', JSON.stringify(weeklyGoalHits)); } catch {}
   }, [weeklyGoalHits]);
 
+  // ─── Supabase Auth & Cloud Sync ────────────────────────────────────────────
+  const supabaseConfigured = isSupabaseConfigured();
+  const [authLoading, setAuthLoading] = useState<boolean>(supabaseConfigured);
+  const [authUser, setAuthUser] = useState<User | null>(null);
+  const [offlineBypass, setOfflineBypass] = useState<boolean>(false);
+  const [userApiKey, setUserApiKey] = useState<string | null>(null);
+  const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
+  const [isCloudReady, setIsCloudReady] = useState<boolean>(false);
+  const [isCloudEmptyState, setIsCloudEmptyState] = useState<boolean>(false);
+  const [syncStatus, setSyncStatus] = useState<"idle" | "syncing" | "synced" | "error">("idle");
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [migrationSummary, setMigrationSummary] = useState<LocalStorageSummary | null>(null);
+  const [hasLocalData, setHasLocalData] = useState<boolean>(false);
+  const lastSyncedTablesRef = useRef<SerializedTables | null>(null);
+  const syncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const activeUserIdRef = useRef<string | null>(null);
+
+  const applyPlannerSnapshot = useCallback((snapshot: PlannerSnapshot) => {
+    setCategories(snapshot.categories);
+    setTags(snapshot.tags);
+    setTaskBank(snapshot.taskBank);
+    setDeletedTasks(snapshot.deletedTasks);
+    setDataStore(snapshot.dataStore);
+    setRecurringTasks(snapshot.recurringTasks);
+    setMealBank(snapshot.mealBank);
+    setGroceryStore(snapshot.groceryStore);
+    setWeeklyGoals(snapshot.weeklyGoals);
+    setWeeklyGoalHits(snapshot.weeklyGoalHits);
+    setWeeklyJournal(snapshot.weeklyJournal);
+    setMonthlyMilestones(snapshot.monthlyMilestones);
+  }, []);
+
+  useEffect(() => {
+    if (!supabaseConfigured) {
+      setAuthLoading(false);
+      return;
+    }
+
+    const supabase = createClient();
+    let cancelled = false;
+
+    const hydrateForUser = async (user: User | null) => {
+      if (cancelled) return;
+      if (!user) {
+        activeUserIdRef.current = null;
+        setAuthUser(null);
+        setUserApiKey(null);
+        setIsCloudReady(false);
+        setIsCloudEmptyState(false);
+        setMigrationSummary(null);
+        lastSyncedTablesRef.current = null;
+        setAuthLoading(false);
+        return;
+      }
+
+      if (activeUserIdRef.current === user.id && isCloudReady) {
+        setAuthUser(user);
+        setAuthLoading(false);
+        return;
+      }
+
+      activeUserIdRef.current = user.id;
+      setAuthUser(user);
+      setIsCloudReady(false);
+      setSyncStatus("syncing");
+      setSyncError(null);
+
+      try {
+        const { snapshot, apiKey, isCloudEmpty } = await fetchAllPlannerData(
+          supabase,
+          user.id,
+          user.email
+        );
+        if (cancelled) return;
+
+        setUserApiKey(apiKey);
+        const localSummary = readLocalPlannerSnapshot();
+        setHasLocalData(localSummary.hasData);
+
+        if (isCloudEmpty) {
+          setIsCloudEmptyState(true);
+          const emptyTables = serializeSnapshotToTables(user.id, {
+            categories: [],
+            tags: [],
+            taskBank: [],
+            deletedTasks: [],
+            dataStore: {},
+            recurringTasks: [],
+            mealBank: [],
+            groceryStore: {},
+            weeklyGoals: {},
+            weeklyGoalHits: {},
+            weeklyJournal: {},
+            monthlyMilestones: {},
+          });
+          lastSyncedTablesRef.current = emptyTables;
+
+          const dismissed =
+            typeof window !== "undefined" &&
+            Boolean(localStorage.getItem(`stride-migration-dismissed-${user.id}`));
+
+          if (localSummary.hasData && !dismissed) {
+            setMigrationSummary(localSummary);
+            setSyncStatus("idle");
+          } else {
+            applyPlannerSnapshot(snapshot);
+            setIsCloudReady(true);
+            setSyncStatus("synced");
+          }
+        } else {
+          setIsCloudEmptyState(false);
+          lastSyncedTablesRef.current = serializeSnapshotToTables(user.id, snapshot);
+          applyPlannerSnapshot(snapshot);
+          setIsCloudReady(true);
+          setSyncStatus("synced");
+        }
+      } catch (err) {
+        if (!cancelled) {
+          setSyncStatus("error");
+          setSyncError(err instanceof Error ? err.message : "Failed to load cloud data.");
+        }
+      } finally {
+        if (!cancelled) {
+          setAuthLoading(false);
+        }
+      }
+    };
+
+    supabase.auth.getUser().then(({ data }) => {
+      hydrateForUser(data.user ?? null);
+    });
+
+    const { data: authListener } = supabase.auth.onAuthStateChange((_event, session) => {
+      const nextUser = session?.user ?? null;
+      if (nextUser?.id !== activeUserIdRef.current) {
+        hydrateForUser(nextUser);
+      } else if (nextUser) {
+        setAuthUser(nextUser);
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      authListener.subscription.unsubscribe();
+    };
+  }, [supabaseConfigured, applyPlannerSnapshot]);
+
+  useEffect(() => {
+    if (!supabaseConfigured || !isCloudReady || !authUser || !lastSyncedTablesRef.current) {
+      return;
+    }
+
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current);
+    }
+
+    const currentSnapshot: PlannerSnapshot = {
+      categories,
+      tags,
+      taskBank,
+      deletedTasks,
+      dataStore,
+      recurringTasks,
+      mealBank,
+      groceryStore,
+      weeklyGoals,
+      weeklyGoalHits,
+      weeklyJournal,
+      monthlyMilestones,
+    };
+
+    syncTimerRef.current = setTimeout(async () => {
+      const prevTables = lastSyncedTablesRef.current;
+      if (!prevTables) return;
+
+      const nextTables = serializeSnapshotToTables(authUser.id, currentSnapshot);
+      setSyncStatus("syncing");
+      try {
+        const supabase = createClient();
+        await syncTableDiffs(supabase, authUser.id, prevTables, nextTables);
+        lastSyncedTablesRef.current = nextTables;
+        setSyncStatus("synced");
+        setSyncError(null);
+      } catch (err) {
+        setSyncStatus("error");
+        setSyncError(err instanceof Error ? err.message : "Cloud sync failed.");
+      }
+    }, 250);
+
+    return () => {
+      if (syncTimerRef.current) {
+        clearTimeout(syncTimerRef.current);
+      }
+    };
+  }, [
+    supabaseConfigured,
+    isCloudReady,
+    authUser,
+    categories,
+    tags,
+    taskBank,
+    deletedTasks,
+    dataStore,
+    recurringTasks,
+    mealBank,
+    groceryStore,
+    weeklyGoals,
+    weeklyGoalHits,
+    weeklyJournal,
+    monthlyMilestones,
+  ]);
+
+  const handleImportLocalData = async () => {
+    if (!authUser || !migrationSummary) return;
+    const supabase = createClient();
+    const prepared = prepareImportSnapshot(authUser.id, migrationSummary.snapshot);
+
+    let nextSnapshot: PlannerSnapshot;
+    if (isCloudEmptyState) {
+      nextSnapshot = prepared;
+    } else {
+      const mergeById = <T extends { id: string }>(existing: T[], incoming: T[]): T[] => {
+        const seen = new Set(existing.map((i) => i.id));
+        return [...existing, ...incoming.filter((i) => !seen.has(i.id))];
+      };
+      const mergedStore: TaskData = { ...dataStore };
+      for (const [dKey, day] of Object.entries(prepared.dataStore)) {
+        const existingDay = mergedStore[dKey] || getEmptyDay();
+        mergedStore[dKey] = {
+          items: mergeById(existingDay.items, day.items),
+          meals: existingDay.meals.length > 0 ? existingDay.meals : day.meals,
+          water: Math.max(existingDay.water, day.water),
+          steps: existingDay.steps || day.steps,
+          step_goal: existingDay.step_goal !== "10000" ? existingDay.step_goal : day.step_goal,
+          notes: existingDay.notes || day.notes,
+        };
+      }
+      nextSnapshot = {
+        categories: mergeById(categories, prepared.categories),
+        tags: mergeById(tags, prepared.tags),
+        taskBank: mergeById(taskBank, prepared.taskBank),
+        deletedTasks: mergeById(deletedTasks, prepared.deletedTasks),
+        dataStore: mergedStore,
+        recurringTasks: mergeById(recurringTasks, prepared.recurringTasks),
+        mealBank: mergeById(mealBank, prepared.mealBank),
+        groceryStore: { ...prepared.groceryStore, ...groceryStore },
+        weeklyGoals: { ...prepared.weeklyGoals, ...weeklyGoals },
+        weeklyGoalHits: { ...prepared.weeklyGoalHits, ...weeklyGoalHits },
+        weeklyJournal: { ...prepared.weeklyJournal, ...weeklyJournal },
+        monthlyMilestones: { ...prepared.monthlyMilestones, ...monthlyMilestones },
+      };
+    }
+
+    const prevTables =
+      lastSyncedTablesRef.current ||
+      serializeSnapshotToTables(authUser.id, {
+        categories: [],
+        tags: [],
+        taskBank: [],
+        deletedTasks: [],
+        dataStore: {},
+        recurringTasks: [],
+        mealBank: [],
+        groceryStore: {},
+        weeklyGoals: {},
+        weeklyGoalHits: {},
+        weeklyJournal: {},
+        monthlyMilestones: {},
+      });
+    const nextTables = serializeSnapshotToTables(authUser.id, nextSnapshot);
+    await syncTableDiffs(supabase, authUser.id, prevTables, nextTables);
+    lastSyncedTablesRef.current = nextTables;
+
+    applyPlannerSnapshot(nextSnapshot);
+    setIsCloudEmptyState(false);
+    setIsCloudReady(true);
+    setSyncStatus("synced");
+    setSyncError(null);
+    try {
+      localStorage.setItem(`stride-migration-dismissed-${authUser.id}`, "1");
+    } catch {}
+    setMigrationSummary(null);
+    setMigrationToast("Local planner data imported to cloud!");
+    setTimeout(() => setMigrationToast(null), 3000);
+  };
+
+  const handleSkipLocalMigration = () => {
+    if (authUser) {
+      try {
+        localStorage.setItem(`stride-migration-dismissed-${authUser.id}`, "1");
+      } catch {}
+    }
+    setMigrationSummary(null);
+    if (isCloudEmptyState) {
+      applyPlannerSnapshot({
+        categories: [...DEFAULT_CATEGORIES],
+        tags: [...DEFAULT_TAGS],
+        taskBank: [],
+        deletedTasks: [],
+        dataStore: {},
+        recurringTasks: [],
+        mealBank: [],
+        groceryStore: {},
+        weeklyGoals: {},
+        weeklyGoalHits: {},
+        weeklyJournal: {},
+        monthlyMilestones: {},
+      });
+      setIsCloudReady(true);
+    }
+  };
+
+  const handleRegenerateApiKey = async () => {
+    if (!authUser) return;
+    const supabase = createClient();
+    const newKey = await regenerateUserApiKey(supabase, authUser.id);
+    setUserApiKey(newKey);
+    setMigrationToast("API key regenerated.");
+    setTimeout(() => setMigrationToast(null), 2500);
+  };
+
+  const handleSignOut = async () => {
+    if (syncTimerRef.current) {
+      clearTimeout(syncTimerRef.current);
+    }
+    setIsSettingsOpen(false);
+    const supabase = createClient();
+    await supabase.auth.signOut();
+    activeUserIdRef.current = null;
+    setAuthUser(null);
+    setUserApiKey(null);
+    setIsCloudReady(false);
+    lastSyncedTablesRef.current = null;
+  };
+  // ──────────────────────────────────────────────────────────────────────────
+
   // ─── 7-day cleanup: permanently remove soft-deleted tasks older than 7 days ──
   useEffect(() => {
     const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
@@ -2327,6 +2667,7 @@ export default function Home() {
   // ─── Morning Huddle: Unified Launch Modal ──────────────────────────────────
   useEffect(() => {
     try {
+      if (supabaseConfigured && (!authUser || !isCloudReady)) return;
       if (Object.keys(dataStore).length === 0) return; // Wait until datastore loads
       const savedLastOpenedDate = localStorage.getItem('stride-last-opened-date');
       const todayKey = getDateKey(new Date());
@@ -2366,12 +2707,13 @@ export default function Home() {
         }
       }
     } catch {}
-  }, [dataStore]); // Depends on dataStore to ensure it has loaded before checking
+  }, [dataStore, supabaseConfigured, authUser, isCloudReady]); // Depends on dataStore to ensure it has loaded before checking
   // ──────────────────────────────────────────────────────────────────────────
 
   // ─── Monthly Overflow / Clean Up ─────────────────────────────────────────
   useEffect(() => {
     try {
+      if (supabaseConfigured && (!authUser || !isCloudReady)) return;
       if (Object.keys(dataStore).length === 0) return; 
       const savedLastOpenedMonth = localStorage.getItem('stride-last-opened-month');
       const todayDate = new Date();
@@ -2394,7 +2736,7 @@ export default function Home() {
          localStorage.setItem('stride-last-opened-month', currMonthStr);
       }
     } catch {}
-  }, [dataStore, isMonthlyReviewOpen]);
+  }, [dataStore, isMonthlyReviewOpen, supabaseConfigured, authUser, isCloudReady]);
   
   const checkMonthlyReviewCompletion = (remaining: number) => {
     if (remaining === 0) {
@@ -3952,8 +4294,51 @@ export default function Home() {
 
   if (!hasMounted) return null;
 
+  if (authLoading) {
+    return (
+      <div className="min-h-screen w-full flex flex-col items-center justify-center bg-zinc-50 dark:bg-zinc-950 gap-3 text-zinc-500">
+        <Loader2 className="w-7 h-7 animate-spin text-brand-navy dark:text-brand-sage" />
+        <span className="text-xs font-bold uppercase tracking-widest">Loading Stride...</span>
+      </div>
+    );
+  }
+
+  if (!authUser && !offlineBypass) {
+    return (
+      <AuthGate
+        onBypassOffline={!supabaseConfigured ? () => setOfflineBypass(true) : undefined}
+      />
+    );
+  }
+
   return (
     <div className="flex min-h-screen justify-center bg-zinc-100 font-sans dark:bg-black p-4 sm:p-8 relative w-full">
+
+      {migrationSummary && (
+        <LocalMigrationModal
+          summary={migrationSummary}
+          onImport={handleImportLocalData}
+          onSkip={handleSkipLocalMigration}
+        />
+      )}
+
+      {authUser && (
+        <SettingsModal
+          isOpen={isSettingsOpen}
+          onClose={() => setIsSettingsOpen(false)}
+          userEmail={authUser.email ?? null}
+          apiKey={userApiKey}
+          syncStatus={syncStatus}
+          syncError={syncError}
+          hasLocalData={hasLocalData}
+          onRegenerateKey={handleRegenerateApiKey}
+          onSignOut={handleSignOut}
+          onTriggerLocalImport={() => {
+            const summary = readLocalPlannerSnapshot();
+            if (summary.hasData) setMigrationSummary(summary);
+          }}
+        />
+      )}
 
       {/* Master Task Bank Slide-Out */}
       <div className={cn("fixed top-0 right-0 h-full w-full sm:w-80 md:w-80 lg:w-96 bg-white dark:bg-zinc-950 shadow-2xl border-l border-zinc-200 dark:border-zinc-800 transition-transform duration-300 z-[100] flex flex-col pl-safe pb-safe pointer-events-auto", isBankOpen ? "translate-x-0" : "translate-x-full")}>
@@ -5750,6 +6135,20 @@ export default function Home() {
                 </span>
               )}
             </button>
+            {authUser && (
+              <button
+                type="button"
+                onClick={() => setIsSettingsOpen(true)}
+                title="Settings & API Integrations"
+                className="relative flex items-center gap-2 p-2 sm:px-3.5 sm:py-2 text-sm font-semibold text-zinc-700 dark:text-zinc-300 bg-white dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 hover:border-brand-navy/40 dark:hover:border-brand-sage/40 rounded-full transition-all shadow-xl cursor-pointer"
+              >
+                <Settings className="w-4 h-4" />
+                <span className="hidden md:inline">Settings</span>
+                {syncStatus === "error" && (
+                  <span className="absolute -top-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-red-500 border border-white dark:border-zinc-950" />
+                )}
+              </button>
+            )}
           </div>
         </div>
 
