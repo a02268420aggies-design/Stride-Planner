@@ -3480,34 +3480,37 @@ export default function Home() {
     }
   };
 
-  const handleInlineSubmit = (e: React.FormEvent, colKey: string) => {
-    e.preventDefault();
-    if (!inlineText.trim() || activeInlineCol !== colKey) return;
-    
+  const createInlineTask = (targetKey: string) => {
     let finalTagId = inlineTagId;
     if (isCreatingTag && newTagName.trim()) finalTagId = handleAddTag() || "";
-    
+
     const newMasterId = `m_${Date.now()}`;
-    const newMasterTask: MasterTask = { 
-       id: newMasterId, 
-       text: inlineText.trim(), 
-       is_priority: inlinePriority, 
-       tag_id: finalTagId || undefined, 
-       due_date: colKey, 
-       time: inlineTime, 
-       notes: inlineNotes, 
-       reminderTime: inlineReminderTime || undefined, 
-       isReminderActive: inlineReminderActive 
+    const newMasterTask: MasterTask = {
+      id: newMasterId,
+      text: inlineText.trim(),
+      is_priority: inlinePriority,
+      tag_id: finalTagId || undefined,
+      due_date: targetKey,
+      time: inlineTime,
+      notes: inlineNotes,
+      reminderTime: inlineReminderTime || undefined,
+      isReminderActive: inlineReminderActive,
     };
-    
+
     setTaskBank((prev) => [...prev, newMasterTask]);
-    scheduleTaskToDay(newMasterTask, colKey);
-    
+    scheduleTaskToDay(newMasterTask, targetKey);
+
     setActiveInlineCol(null);
     setInlineText(""); setInlineTagId(""); setInlineTime("");
     setInlineNotes(""); setInlinePriority(false);
     setInlineReminderTime(""); setInlineReminderActive(false);
     setIsCreatingTag(false); setIsPaletteOpen(false);
+  };
+
+  const handleInlineSubmit = (e: React.FormEvent, colKey: string) => {
+    e.preventDefault();
+    if (!inlineText.trim() || activeInlineCol !== colKey) return;
+    createInlineTask(colKey);
   };
 
   const computedDailyItems = useMemo(() => {
@@ -7339,22 +7342,8 @@ export default function Home() {
                <div className="p-4 sm:p-6 border-t border-zinc-100 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-950 shrink-0">
                   <form onSubmit={(e) => {
                      e.preventDefault();
-                     if (!inlineText.trim()) return;
-                     const newMasterId = `m_${Date.now()}`;
-                     const newItem: TaskItem = {
-                       id: Date.now().toString(), text: inlineText.trim(), is_priority: inlinePriority, is_done: false, tag_id: inlineTagId || undefined, master_id: newMasterId, due_date: peekDate, time: inlineTime, notes: inlineNotes, isReminderActive: inlineReminderActive, reminderTime: inlineReminderTime || undefined
-                     };
-                     setDataStore(prev => {
-                       const ds = prev[peekDate] || { items: [], meals: [], completedSteps: 0, waterOunces: 0, notesText: "" };
-                       return { ...prev, [peekDate]: { ...ds, items: [...ds.items, newItem] } };
-                     });
-                     setInlineText("");
-                     setInlinePriority(false);
-                     setInlineTagId("");
-                     setInlineTime("");
-                     setInlineNotes("");
-                     setInlineReminderActive(false);
-                     setInlineReminderTime("");
+                     if (!inlineText.trim() || !peekDate) return;
+                     createInlineTask(peekDate);
                   }} className="flex flex-col gap-3 p-4 bg-white dark:bg-zinc-900 border border-zinc-200 dark:border-zinc-800 rounded-xl shadow-inner animate-in fade-in zoom-in-95 duration-200">
                     <div className="flex gap-3 items-start border-b border-zinc-100 dark:border-zinc-800 pb-3">
                       <button type="button" onClick={() => setInlinePriority(!inlinePriority)} className="p-1 mt-0.5 hover:scale-110 transition-transform shrink-0" title="Toggle Priority">
