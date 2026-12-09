@@ -6,10 +6,12 @@ import type { LocalStorageSummary } from "@/lib/supabase/sync";
 
 export function LocalMigrationModal({
   summary,
+  isCloudNonEmpty = false,
   onImport,
   onSkip,
 }: {
   summary: LocalStorageSummary;
+  isCloudNonEmpty?: boolean;
   onImport: () => Promise<void>;
   onSkip: () => void;
 }) {
@@ -40,7 +42,9 @@ export function LocalMigrationModal({
                 Local Planner Data Found
               </h2>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-                Your cloud account is currently empty. Import your existing local data so nothing is lost.
+                {isCloudNonEmpty
+                  ? "Your cloud account already has data. Merge your local tasks and daily plans without overwriting cloud items."
+                  : "Your cloud account is currently empty. Import your existing local data so nothing is lost."}
               </p>
             </div>
           </div>
@@ -114,7 +118,7 @@ export function LocalMigrationModal({
               disabled={importing}
               className="w-full py-2 px-4 rounded-xl text-xs font-semibold text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200 hover:bg-zinc-100 dark:hover:bg-zinc-900 transition-colors cursor-pointer"
             >
-              Start Fresh (Keep Cloud Empty)
+              {isCloudNonEmpty ? "Keep Cloud Data Only" : "Start Fresh (Keep Cloud Empty)"}
             </button>
           </div>
         </div>

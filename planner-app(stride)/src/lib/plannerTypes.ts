@@ -81,6 +81,7 @@ export type DayTasks = {
   steps: string;
   step_goal: string;
   notes: string;
+  updatedAt?: string;
 };
 
 export type TaskData = Record<string, DayTasks>;

@@ -3,6 +3,7 @@ import {
   formatLocalDateKey,
   isRecurringInstance,
   loadRecurringTasksFromStorage,
+  parseLocalDateParts,
   type RecurringTask,
 } from "@/lib/recurringTasks";
 import type {
@@ -43,7 +44,7 @@ const emptyDay = (): DayTasks => ({
   notes: "",
 });
 
-type TaskRow = {
+export type TaskRow = {
   id: string;
   user_id: string;
   master_id: string | null;
@@ -65,9 +66,10 @@ type TaskRow = {
   nudge_date: string | null;
   huddle_dismissed: boolean;
   deleted_at: string | null;
+  created_at?: string;
 };
 
-type RecurringRow = {
+export type RecurringRow = {
   id: string;
   user_id: string;
   text: string;
@@ -85,9 +87,10 @@ type RecurringRow = {
   deleted_dates: string[];
   show_on_week: boolean;
   show_on_month: boolean;
+  created_at?: string;
 };
 
-type DayLogRow = {
+export type DayLogRow = {
   user_id: string;
   date: string;
   meals: MealEntry[];
@@ -95,6 +98,7 @@ type DayLogRow = {
   steps: string;
   step_goal: string;
   notes: string;
+  updated_at?: string;
 };
 
 type MealBankRow = {
@@ -111,6 +115,7 @@ type GroceryRow = {
   week_key: string;
   items: GroceryStoreWeek["items"];
   dismissed_ghosts: string[];
+  updated_at?: string;
 };
 
 type WeeklyGoalRow = {
@@ -118,6 +123,7 @@ type WeeklyGoalRow = {
   week_key: string;
   goals: string[];
   hits: number[];
+  updated_at?: string;
 };
 
 type WeeklyJournalRow = {
@@ -125,12 +131,14 @@ type WeeklyJournalRow = {
   week_key: string;
   takeaway: string;
   proud: string;
+  updated_at?: string;
 };
 
 type MonthlyMilestoneRow = {
   user_id: string;
   month_key: string;
   milestones: string[];
+  updated_at?: string;
 };
 
 export type SerializedTables = {
@@ -152,7 +160,140 @@ function getTaskText(task: {
   name?: string;
   label?: string;
 }): string {
-  return (task.text || task.title || task.name || task.label || "Untitled").trim();
+  return (task.text || task.title || task.name || task.label || "Untitled").trim() || "Untitled";
+}
+
+function toNullableInt(val: unknown): number | null {
+  return typeof val === "number" && Number.isFinite(val) ? Math.round(val) : null;
+}
+
+export function buildMasterTaskRow(
+  userId: string,
+  master: MasterTask,
+  deletedAt: string | null = null
+): Record<string, unknown> {
+  return {
+    id: master.id,
+    user_id: userId,
+    master_id: null,
+    text: getTaskText(master),
+    date: master.due_date || master.dueDate || null,
+    time: master.time || null,
+    tag_id: master.tag_id || null,
+    notes: master.notes || null,
+    completed: false,
+    is_starred: Boolean(master.is_priority),
+    is_priority: Boolean(master.is_priority),
+    is_goal: Boolean(master.is_goal),
+    in_bank: true,
+    priority_rank: null,
+    todo_rank: null,
+    goal_rank: null,
+    reminder_time: master.reminderTime || null,
+    is_reminder_active: Boolean(master.isReminderActive),
+    nudge_date: master.nudgeDate || null,
+    huddle_dismissed: false,
+    deleted_at: deletedAt,
+  };
+}
+
+export function buildScheduledTaskRow(
+  userId: string,
+  dateKey: string,
+  item: TaskItem,
+  overrideId?: string
+): Record<string, unknown> {
+  return {
+    id: overrideId || item.id,
+    user_id: userId,
+    master_id: item.master_id || null,
+    text: getTaskText(item),
+    date: dateKey,
+    time: item.time || null,
+    tag_id: item.tag_id || null,
+    notes: item.notes || null,
+    completed: Boolean(item.is_done),
+    is_starred: Boolean(item.isStarred ?? item.is_priority),
+    is_priority: Boolean(item.is_priority),
+    is_goal: Boolean(item.is_goal),
+    in_bank: false,
+    priority_rank: toNullableInt(item.priority_rank),
+    todo_rank: toNullableInt(item.todo_rank),
+    goal_rank: toNullableInt(item.goal_rank),
+    reminder_time: item.reminderTime || null,
+    is_reminder_active: Boolean(item.isReminderActive),
+    nudge_date: item.nudgeDate || null,
+    huddle_dismissed: Boolean(item.huddleDismissed),
+    deleted_at: null,
+  };
+}
+
+export function buildRecurringTaskRow(
+  userId: string,
+  rt: RecurringTask
+): Record<string, unknown> {
+  return {
+    id: rt.id,
+    user_id: userId,
+    text: getTaskText(rt),
+    tag_id: rt.tag_id || null,
+    time: rt.time || null,
+    notes: rt.notes || null,
+    is_starred: Boolean(rt.isStarred ?? rt.isPriority ?? rt.is_priority),
+    is_priority: Boolean(rt.isPriority ?? rt.is_priority ?? rt.isStarred),
+    is_goal: Boolean(rt.is_goal),
+    start_date: rt.startDate,
+    frequency: rt.frequency || "weekly",
+    days_of_week: rt.daysOfWeek || [],
+    end_date: rt.endDate || null,
+    completed_dates: rt.completedDates || [],
+    deleted_dates: rt.deletedDates || [],
+    show_on_week: rt.showOnWeek ?? true,
+    show_on_month: rt.showOnMonth ?? true,
+  };
+}
+
+export function buildDayLogRow(
+  userId: string,
+  dateKey: string,
+  day: DayTasks,
+  updatedAt?: string
+): Record<string, unknown> {
+  const row: Record<string, unknown> = {
+    user_id: userId,
+    date: dateKey,
+    meals: Array.isArray(day.meals) ? day.meals : [],
+    water: Math.round(Number(day.water) || 0),
+    steps: String(day.steps ?? ""),
+    step_goal: String(day.step_goal || "10000"),
+    notes: String(day.notes ?? ""),
+  };
+  const resolvedUpdatedAt = updatedAt || day.updatedAt;
+  if (resolvedUpdatedAt) {
+    row.updated_at = resolvedUpdatedAt;
+  }
+  return row;
+}
+
+function hasDayLogContent(day: {
+  meals?: unknown[];
+  water?: unknown;
+  steps?: unknown;
+  step_goal?: unknown;
+  notes?: unknown;
+}): boolean {
+  const meals = Array.isArray(day.meals) ? day.meals : [];
+  const water = typeof day.water === "number" ? day.water : 0;
+  const steps = typeof day.steps === "string" ? day.steps.trim() : "";
+  const stepGoal = typeof day.step_goal === "string" ? day.step_goal : "10000";
+  const notes = typeof day.notes === "string" ? day.notes.trim() : "";
+  return (
+    meals.length > 0 ||
+    water > 0 ||
+    steps !== "" ||
+    (stepGoal !== "" && stepGoal !== "10000") ||
+    notes !== ""
+  );
 }
 
 export function serializeSnapshotToTables(
@@ -182,130 +323,42 @@ export function serializeSnapshotToTables(
   const tasks = new Map<string, Record<string, unknown>>();
 
   for (const master of snapshot.taskBank) {
-    tasks.set(master.id, {
-      id: master.id,
-      user_id: userId,
-      master_id: null,
-      text: getTaskText(master),
-      date: master.due_date || master.dueDate || null,
-      time: master.time || null,
-      tag_id: master.tag_id || null,
-      notes: master.notes || null,
-      completed: false,
-      is_starred: Boolean(master.is_priority),
-      is_priority: Boolean(master.is_priority),
-      is_goal: Boolean(master.is_goal),
-      in_bank: true,
-      priority_rank: null,
-      todo_rank: null,
-      goal_rank: null,
-      reminder_time: master.reminderTime || null,
-      is_reminder_active: Boolean(master.isReminderActive),
-      nudge_date: master.nudgeDate || null,
-      huddle_dismissed: false,
-      deleted_at: null,
-    });
+    tasks.set(master.id, buildMasterTaskRow(userId, master, null));
   }
 
   for (const deleted of snapshot.deletedTasks) {
-    tasks.set(deleted.id, {
-      id: deleted.id,
-      user_id: userId,
-      master_id: null,
-      text: getTaskText(deleted),
-      date: deleted.due_date || deleted.dueDate || null,
-      time: deleted.time || null,
-      tag_id: deleted.tag_id || null,
-      notes: deleted.notes || null,
-      completed: false,
-      is_starred: Boolean(deleted.is_priority),
-      is_priority: Boolean(deleted.is_priority),
-      is_goal: Boolean(deleted.is_goal),
-      in_bank: true,
-      priority_rank: null,
-      todo_rank: null,
-      goal_rank: null,
-      reminder_time: deleted.reminderTime || null,
-      is_reminder_active: Boolean(deleted.isReminderActive),
-      nudge_date: deleted.nudgeDate || null,
-      huddle_dismissed: false,
-      deleted_at: deleted.deletedAt || new Date().toISOString(),
-    });
+    tasks.set(
+      deleted.id,
+      buildMasterTaskRow(userId, deleted, deleted.deletedAt || new Date().toISOString())
+    );
   }
 
   const day_logs = new Map<string, Record<string, unknown>>();
   for (const [dateKey, day] of Object.entries(snapshot.dataStore || {})) {
     if (!day) continue;
-    for (const item of day.items || []) {
+    let scheduledCount = 0;
+    for (let idx = 0; idx < (day.items || []).length; idx++) {
+      const item = day.items[idx];
       if (!item || item.isGhost || isRecurringInstance(item)) continue;
-      // Guard against accidental ID collision with a bank master task
-      const safeId = tasks.has(item.id) ? `inst_${dateKey}_${item.id}` : item.id;
-      tasks.set(safeId, {
-        id: safeId,
-        user_id: userId,
-        master_id: item.master_id || null,
-        text: getTaskText(item),
-        date: dateKey,
-        time: item.time || null,
-        tag_id: item.tag_id || null,
-        notes: item.notes || null,
-        completed: Boolean(item.is_done),
-        is_starred: Boolean(item.isStarred ?? item.is_priority),
-        is_priority: Boolean(item.is_priority),
-        is_goal: Boolean(item.is_goal),
-        in_bank: false,
-        priority_rank: typeof item.priority_rank === "number" ? item.priority_rank : null,
-        todo_rank: typeof item.todo_rank === "number" ? item.todo_rank : null,
-        goal_rank: typeof item.goal_rank === "number" ? item.goal_rank : null,
-        reminder_time: item.reminderTime || null,
-        is_reminder_active: Boolean(item.isReminderActive),
-        nudge_date: item.nudgeDate || null,
-        huddle_dismissed: Boolean(item.huddleDismissed),
-        deleted_at: null,
-      });
+      scheduledCount++;
+      const baseId = item.id && typeof item.id === "string" ? item.id : `inst_${dateKey}_${idx}`;
+      let safeId = tasks.has(baseId) ? `inst_${dateKey}_${baseId}` : baseId;
+      let suffix = 1;
+      while (tasks.has(safeId)) {
+        safeId = `inst_${dateKey}_${baseId}_${suffix++}`;
+      }
+      tasks.set(safeId, buildScheduledTaskRow(userId, dateKey, item, safeId));
     }
 
-    const hasLogData =
-      (day.meals && day.meals.length > 0) ||
-      (day.water && day.water > 0) ||
-      (day.steps && day.steps.trim() !== "") ||
-      (day.step_goal && day.step_goal !== "10000") ||
-      (day.notes && day.notes.trim() !== "");
-
-    if (hasLogData) {
-      day_logs.set(dateKey, {
-        user_id: userId,
-        date: dateKey,
-        meals: day.meals || [],
-        water: day.water || 0,
-        steps: day.steps || "",
-        step_goal: day.step_goal || "10000",
-        notes: day.notes || "",
-      });
+    const isCalendarDay = Boolean(parseLocalDateParts(dateKey));
+    if ((isCalendarDay && scheduledCount > 0) || hasDayLogContent(day)) {
+      day_logs.set(dateKey, buildDayLogRow(userId, dateKey, day));
     }
   }
 
   const recurring_tasks = new Map<string, Record<string, unknown>>();
   for (const rt of snapshot.recurringTasks || []) {
-    recurring_tasks.set(rt.id, {
-      id: rt.id,
-      user_id: userId,
-      text: getTaskText(rt),
-      tag_id: rt.tag_id || null,
-      time: rt.time || null,
-      notes: rt.notes || null,
-      is_starred: Boolean(rt.isStarred ?? rt.isPriority ?? rt.is_priority),
-      is_priority: Boolean(rt.isPriority ?? rt.is_priority ?? rt.isStarred),
-      is_goal: Boolean(rt.is_goal),
-      start_date: rt.startDate,
-      frequency: rt.frequency || "weekly",
-      days_of_week: rt.daysOfWeek || [],
-      end_date: rt.endDate || null,
-      completed_dates: rt.completedDates || [],
-      deleted_dates: rt.deletedDates || [],
-      show_on_week: rt.showOnWeek ?? true,
-      show_on_month: rt.showOnMonth ?? true,
-    });
+    recurring_tasks.set(rt.id, buildRecurringTaskRow(userId, rt));
   }
 
   const meal_bank = new Map<string, Record<string, unknown>>();
@@ -380,137 +433,25 @@ export function serializeSnapshotToTables(
   };
 }
 
-export async function ensureUserProfile(
-  supabase: SupabaseClient,
-  userId: string,
-  email?: string | null
-): Promise<string | null> {
-  const { data: existing, error } = await supabase
-    .from("profiles")
-    .select("api_key")
-    .eq("id", userId)
-    .maybeSingle();
-
-  if (existing?.api_key) {
-    return existing.api_key as string;
-  }
-
-  if (error) {
-    throw error;
-  }
-
-  const { data: inserted, error: insertError } = await supabase
-    .from("profiles")
-    .upsert({ id: userId, email: email || null }, { onConflict: "id" })
-    .select("api_key")
-    .single();
-
-  if (insertError) {
-    throw insertError;
-  }
-
-  return (inserted?.api_key as string) ?? null;
-}
-
-export function generateRandomApiKeyHex(): string {
-  const bytes = new Uint8Array(24);
-  crypto.getRandomValues(bytes);
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-export async function regenerateUserApiKey(
-  supabase: SupabaseClient,
-  userId: string
-): Promise<string> {
-  const nextKey = generateRandomApiKeyHex();
-  const { data, error } = await supabase
-    .from("profiles")
-    .update({ api_key: nextKey })
-    .eq("id", userId)
-    .select("api_key")
-    .single();
-
-  if (error) throw error;
-  return data.api_key as string;
-}
-
-export async function fetchAllPlannerData(
-  supabase: SupabaseClient,
-  userId: string,
-  email?: string | null
-): Promise<{
-  snapshot: PlannerSnapshot;
-  apiKey: string | null;
-  isCloudEmpty: boolean;
-}> {
-  const [
-    apiKey,
-    categoriesRes,
-    tagsRes,
-    tasksRes,
-    recurringRes,
-    dayLogsRes,
-    mealBankRes,
-    groceryRes,
-    weeklyGoalsRes,
-    weeklyJournalRes,
-    monthlyMilestonesRes,
-  ] = await Promise.all([
-    ensureUserProfile(supabase, userId, email),
-    supabase.from("categories").select("*").eq("user_id", userId),
-    supabase.from("tags").select("*").eq("user_id", userId),
-    supabase.from("tasks").select("*").eq("user_id", userId),
-    supabase.from("recurring_tasks").select("*").eq("user_id", userId),
-    supabase.from("day_logs").select("*").eq("user_id", userId),
-    supabase.from("meal_bank").select("*").eq("user_id", userId),
-    supabase.from("grocery_store").select("*").eq("user_id", userId),
-    supabase.from("weekly_goals").select("*").eq("user_id", userId),
-    supabase.from("weekly_journal").select("*").eq("user_id", userId),
-    supabase.from("monthly_milestones").select("*").eq("user_id", userId),
-  ]);
-
-  const errors = [
-    categoriesRes.error,
-    tagsRes.error,
-    tasksRes.error,
-    recurringRes.error,
-    dayLogsRes.error,
-    mealBankRes.error,
-    groceryRes.error,
-    weeklyGoalsRes.error,
-    weeklyJournalRes.error,
-    monthlyMilestonesRes.error,
-  ].filter(Boolean);
-
-  if (errors.length > 0) {
-    throw errors[0]!;
-  }
-
-  const rawCategories = (categoriesRes.data || []) as Array<{ id: string; name: string }>;
-  const rawTags = (tagsRes.data || []) as Array<{
+export function tablesToSnapshot(tables: SerializedTables): PlannerSnapshot {
+  const rawCategories = Array.from(tables.categories.values()) as Array<{
+    id: string;
+    name: string;
+  }>;
+  const rawTags = Array.from(tables.tags.values()) as Array<{
     id: string;
     name: string;
     color: string;
     category_id: string | null;
   }>;
-  const rawTasks = (tasksRes.data || []) as TaskRow[];
-  const rawRecurring = (recurringRes.data || []) as RecurringRow[];
-  const rawDayLogs = (dayLogsRes.data || []) as DayLogRow[];
-  const rawMealBank = (mealBankRes.data || []) as MealBankRow[];
-  const rawGrocery = (groceryRes.data || []) as GroceryRow[];
-  const rawWeeklyGoals = (weeklyGoalsRes.data || []) as WeeklyGoalRow[];
-  const rawWeeklyJournal = (weeklyJournalRes.data || []) as WeeklyJournalRow[];
-  const rawMilestones = (monthlyMilestonesRes.data || []) as MonthlyMilestoneRow[];
-
-  const isCloudEmpty =
-    rawCategories.length === 0 &&
-    rawTags.length === 0 &&
-    rawTasks.length === 0 &&
-    rawRecurring.length === 0 &&
-    rawDayLogs.length === 0 &&
-    rawMealBank.length === 0;
+  const rawTasks = Array.from(tables.tasks.values()) as TaskRow[];
+  const rawRecurring = Array.from(tables.recurring_tasks.values()) as RecurringRow[];
+  const rawDayLogs = Array.from(tables.day_logs.values()) as DayLogRow[];
+  const rawMealBank = Array.from(tables.meal_bank.values()) as MealBankRow[];
+  const rawGrocery = Array.from(tables.grocery_store.values()) as GroceryRow[];
+  const rawWeeklyGoals = Array.from(tables.weekly_goals.values()) as WeeklyGoalRow[];
+  const rawWeeklyJournal = Array.from(tables.weekly_journal.values()) as WeeklyJournalRow[];
+  const rawMilestones = Array.from(tables.monthly_milestones.values()) as MonthlyMilestoneRow[];
 
   const categories: CategoryItem[] =
     rawCategories.length > 0
@@ -589,6 +530,9 @@ export async function fetchAllPlannerData(
     dataStore[log.date].steps = log.steps || "";
     dataStore[log.date].step_goal = log.step_goal || "10000";
     dataStore[log.date].notes = log.notes || "";
+    if (log.updated_at) {
+      dataStore[log.date].updatedAt = log.updated_at;
+    }
   }
 
   const recurringTasks: RecurringTask[] = rawRecurring.map((r) => ({
@@ -658,20 +602,321 @@ export async function fetchAllPlannerData(
   }
 
   return {
-    snapshot: {
-      categories,
-      tags,
-      taskBank,
-      deletedTasks,
-      dataStore,
-      recurringTasks,
-      mealBank,
-      groceryStore,
-      weeklyGoals,
-      weeklyGoalHits,
-      weeklyJournal,
-      monthlyMilestones,
-    },
+    categories,
+    tags,
+    taskBank,
+    deletedTasks,
+    dataStore,
+    recurringTasks,
+    mealBank,
+    groceryStore,
+    weeklyGoals,
+    weeklyGoalHits,
+    weeklyJournal,
+    monthlyMilestones,
+  };
+}
+
+export async function ensureUserProfile(
+  supabase: SupabaseClient,
+  userId: string,
+  email?: string | null
+): Promise<string | null> {
+  const { data: existing, error } = await supabase
+    .from("profiles")
+    .select("api_key")
+    .eq("id", userId)
+    .maybeSingle();
+
+  if (existing?.api_key) {
+    return existing.api_key as string;
+  }
+
+  if (error) {
+    console.error("[Stride Sync] ensureUserProfile select error:", error);
+    throw error;
+  }
+
+  const { data: inserted, error: insertError } = await supabase
+    .from("profiles")
+    .upsert({ id: userId, email: email || null }, { onConflict: "id" })
+    .select("api_key")
+    .single();
+
+  if (insertError) {
+    console.error("[Stride Sync] ensureUserProfile upsert error:", insertError);
+    throw insertError;
+  }
+
+  return (inserted?.api_key as string) ?? null;
+}
+
+export function generateRandomApiKeyHex(): string {
+  const bytes = new Uint8Array(24);
+  crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export async function regenerateUserApiKey(
+  supabase: SupabaseClient,
+  userId: string
+): Promise<string> {
+  const nextKey = generateRandomApiKeyHex();
+  const { data, error } = await supabase
+    .from("profiles")
+    .update({ api_key: nextKey })
+    .eq("id", userId)
+    .select("api_key")
+    .single();
+
+  if (error) {
+    console.error("[Stride Sync] regenerateUserApiKey error:", error);
+    throw error;
+  }
+  return data.api_key as string;
+}
+
+export async function fetchAllPlannerData(
+  supabase: SupabaseClient,
+  userId: string,
+  email?: string | null
+): Promise<{
+  snapshot: PlannerSnapshot;
+  cloudTables: SerializedTables;
+  apiKey: string | null;
+  isCloudEmpty: boolean;
+}> {
+  const [
+    apiKey,
+    categoriesRes,
+    tagsRes,
+    tasksRes,
+    recurringRes,
+    dayLogsRes,
+    mealBankRes,
+    groceryRes,
+    weeklyGoalsRes,
+    weeklyJournalRes,
+    monthlyMilestonesRes,
+  ] = await Promise.all([
+    ensureUserProfile(supabase, userId, email),
+    supabase.from("categories").select("*").eq("user_id", userId),
+    supabase.from("tags").select("*").eq("user_id", userId),
+    supabase.from("tasks").select("*").eq("user_id", userId),
+    supabase.from("recurring_tasks").select("*").eq("user_id", userId),
+    supabase.from("day_logs").select("*").eq("user_id", userId),
+    supabase.from("meal_bank").select("*").eq("user_id", userId),
+    supabase.from("grocery_store").select("*").eq("user_id", userId),
+    supabase.from("weekly_goals").select("*").eq("user_id", userId),
+    supabase.from("weekly_journal").select("*").eq("user_id", userId),
+    supabase.from("monthly_milestones").select("*").eq("user_id", userId),
+  ]);
+
+  const errors = [
+    categoriesRes.error,
+    tagsRes.error,
+    tasksRes.error,
+    recurringRes.error,
+    dayLogsRes.error,
+    mealBankRes.error,
+    groceryRes.error,
+    weeklyGoalsRes.error,
+    weeklyJournalRes.error,
+    monthlyMilestonesRes.error,
+  ].filter(Boolean);
+
+  if (errors.length > 0) {
+    console.error("[Stride Sync] fetchAllPlannerData error:", errors[0]);
+    throw errors[0]!;
+  }
+
+  const rawCategories = (categoriesRes.data || []) as Array<{ id: string; name: string }>;
+  const rawTags = (tagsRes.data || []) as Array<{
+    id: string;
+    name: string;
+    color: string;
+    category_id: string | null;
+  }>;
+  const rawTasks = (tasksRes.data || []) as TaskRow[];
+  const rawRecurring = (recurringRes.data || []) as RecurringRow[];
+  const rawDayLogs = (dayLogsRes.data || []) as DayLogRow[];
+  const rawMealBank = (mealBankRes.data || []) as MealBankRow[];
+  const rawGrocery = (groceryRes.data || []) as GroceryRow[];
+  const rawWeeklyGoals = (weeklyGoalsRes.data || []) as WeeklyGoalRow[];
+  const rawWeeklyJournal = (weeklyJournalRes.data || []) as WeeklyJournalRow[];
+  const rawMilestones = (monthlyMilestonesRes.data || []) as MonthlyMilestoneRow[];
+
+  const hasCustomCategories = rawCategories.some(
+    (c) => !DEFAULT_CATEGORIES.some((dc) => dc.id === c.id && dc.name === c.name)
+  );
+  const hasCustomTags = rawTags.some(
+    (t) => !DEFAULT_TAGS.some((dt) => dt.id === t.id && dt.name === t.name && dt.color === t.color)
+  );
+
+  const isCloudEmpty =
+    !hasCustomCategories &&
+    !hasCustomTags &&
+    rawTasks.length === 0 &&
+    rawRecurring.length === 0 &&
+    rawDayLogs.length === 0 &&
+    rawMealBank.length === 0 &&
+    rawGrocery.length === 0 &&
+    rawWeeklyGoals.length === 0 &&
+    rawWeeklyJournal.length === 0 &&
+    rawMilestones.length === 0;
+
+  const cloudTables: SerializedTables = {
+    categories: new Map(
+      rawCategories.map((c) => [c.id, { id: c.id, user_id: userId, name: c.name }])
+    ),
+    tags: new Map(
+      rawTags.map((t) => [
+        t.id,
+        {
+          id: t.id,
+          user_id: userId,
+          name: t.name,
+          color: t.color,
+          category_id: t.category_id || "general",
+        },
+      ])
+    ),
+    tasks: new Map(
+      rawTasks.map((t) => [
+        t.id,
+        {
+          id: t.id,
+          user_id: userId,
+          master_id: t.master_id ?? null,
+          text: t.text,
+          date: t.date ?? null,
+          time: t.time ?? null,
+          tag_id: t.tag_id ?? null,
+          notes: t.notes ?? null,
+          completed: Boolean(t.completed),
+          is_starred: Boolean(t.is_starred),
+          is_priority: Boolean(t.is_priority),
+          is_goal: Boolean(t.is_goal),
+          in_bank: Boolean(t.in_bank),
+          priority_rank: t.priority_rank ?? null,
+          todo_rank: t.todo_rank ?? null,
+          goal_rank: t.goal_rank ?? null,
+          reminder_time: t.reminder_time ?? null,
+          is_reminder_active: Boolean(t.is_reminder_active),
+          nudge_date: t.nudge_date ?? null,
+          huddle_dismissed: Boolean(t.huddle_dismissed),
+          deleted_at: t.deleted_at ?? null,
+        },
+      ])
+    ),
+    recurring_tasks: new Map(
+      rawRecurring.map((r) => [
+        r.id,
+        {
+          id: r.id,
+          user_id: userId,
+          text: r.text,
+          tag_id: r.tag_id ?? null,
+          time: r.time ?? null,
+          notes: r.notes ?? null,
+          is_starred: Boolean(r.is_starred),
+          is_priority: Boolean(r.is_priority),
+          is_goal: Boolean(r.is_goal),
+          start_date: r.start_date,
+          frequency: r.frequency || "weekly",
+          days_of_week: Array.isArray(r.days_of_week) ? r.days_of_week : [],
+          end_date: r.end_date ?? null,
+          completed_dates: Array.isArray(r.completed_dates) ? r.completed_dates : [],
+          deleted_dates: Array.isArray(r.deleted_dates) ? r.deleted_dates : [],
+          show_on_week: r.show_on_week ?? true,
+          show_on_month: r.show_on_month ?? true,
+        },
+      ])
+    ),
+    day_logs: new Map(
+      rawDayLogs.map((l) => [
+        l.date,
+        {
+          user_id: userId,
+          date: l.date,
+          meals: Array.isArray(l.meals) ? l.meals : [],
+          water: typeof l.water === "number" ? l.water : 0,
+          steps: l.steps || "",
+          step_goal: l.step_goal || "10000",
+          notes: l.notes || "",
+          updated_at: l.updated_at,
+        },
+      ])
+    ),
+    meal_bank: new Map(
+      rawMealBank.map((m) => [
+        m.id,
+        {
+          id: m.id,
+          user_id: userId,
+          name: m.name,
+          type: m.type,
+          ingredients: Array.isArray(m.ingredients) ? m.ingredients : [],
+          plan_count: m.plan_count || 0,
+        },
+      ])
+    ),
+    grocery_store: new Map(
+      rawGrocery.map((g) => [
+        g.week_key,
+        {
+          user_id: userId,
+          week_key: g.week_key,
+          items: Array.isArray(g.items) ? g.items : [],
+          dismissed_ghosts: Array.isArray(g.dismissed_ghosts) ? g.dismissed_ghosts : [],
+          updated_at: g.updated_at,
+        },
+      ])
+    ),
+    weekly_goals: new Map(
+      rawWeeklyGoals.map((wg) => [
+        wg.week_key,
+        {
+          user_id: userId,
+          week_key: wg.week_key,
+          goals: Array.isArray(wg.goals) ? wg.goals : ["", "", ""],
+          hits: Array.isArray(wg.hits) ? wg.hits : [0, 0, 0],
+          updated_at: wg.updated_at,
+        },
+      ])
+    ),
+    weekly_journal: new Map(
+      rawWeeklyJournal.map((wj) => [
+        wj.week_key,
+        {
+          user_id: userId,
+          week_key: wj.week_key,
+          takeaway: wj.takeaway || "",
+          proud: wj.proud || "",
+          updated_at: wj.updated_at,
+        },
+      ])
+    ),
+    monthly_milestones: new Map(
+      rawMilestones.map((mm) => [
+        mm.month_key,
+        {
+          user_id: userId,
+          month_key: mm.month_key,
+          milestones: Array.isArray(mm.milestones) ? mm.milestones : ["", "", "", "", ""],
+          updated_at: mm.updated_at,
+        },
+      ])
+    ),
+  };
+
+  const snapshot = tablesToSnapshot(cloudTables);
+
+  return {
+    snapshot,
+    cloudTables,
     apiKey,
     isCloudEmpty,
   };
@@ -703,7 +948,7 @@ export function readLocalPlannerSnapshot(): LocalStorageSummary {
   const rawTags = safeParseJson<TagItem[]>("stride-tags", []);
   const taskBank = safeParseJson<MasterTask[]>("stride-task-bank", []);
   const deletedTasks = safeParseJson<DeletedTask[]>("stride-deleted-tasks", []);
-  const dataStore = safeParseJson<TaskData>("stride-data-store", {});
+  const rawDataStore = safeParseJson<TaskData>("stride-data-store", {});
   const recurringTasks = loadRecurringTasksFromStorage(todayKey);
   const mealBank = safeParseJson<MealItem[]>("stride-meal-bank", []);
   const groceryStore = safeParseJson<Record<string, GroceryStoreWeek>>("stride-grocery-store", {});
@@ -712,13 +957,41 @@ export function readLocalPlannerSnapshot(): LocalStorageSummary {
   const weeklyJournal = safeParseJson<Record<string, { takeaway: string; proud: string }>>("stride-weekly-journal", {});
   const monthlyMilestones = safeParseJson<Record<string, string[]>>("stride-monthly-milestones", {});
 
+  const dataStore: TaskData = {};
   let scheduledTaskCount = 0;
   let dayContentCount = 0;
-  for (const day of Object.values(dataStore)) {
-    if (!day) continue;
-    scheduledTaskCount += (day.items || []).filter((i) => i && !i.isGhost && !isRecurringInstance(i)).length;
-    if ((day.meals && day.meals.length > 0) || day.water > 0 || (day.steps && day.steps.trim()) || (day.notes && day.notes.trim())) {
-      dayContentCount++;
+
+  for (const [dateKey, rawDay] of Object.entries(rawDataStore || {})) {
+    if (!rawDay || typeof rawDay !== "object") continue;
+    const rawItems = Array.isArray(rawDay.items) ? rawDay.items : [];
+    const normalizedItems: TaskItem[] = [];
+    for (let idx = 0; idx < rawItems.length; idx++) {
+      const item = rawItems[idx];
+      if (!item || item.isGhost || isRecurringInstance(item)) continue;
+      scheduledTaskCount++;
+      normalizedItems.push({
+        ...item,
+        id: item.id && typeof item.id === "string" ? item.id : `local_${dateKey}_${idx}`,
+        master_id: item.master_id || item.id || `local_${dateKey}_${idx}`,
+        due_date: item.due_date || item.dueDate || dateKey,
+      });
+    }
+
+    const day: DayTasks = {
+      items: normalizedItems,
+      meals: Array.isArray(rawDay.meals) ? rawDay.meals : [],
+      water: typeof rawDay.water === "number" ? rawDay.water : 0,
+      steps: typeof rawDay.steps === "string" ? rawDay.steps : "",
+      step_goal: typeof rawDay.step_goal === "string" && rawDay.step_goal ? rawDay.step_goal : "10000",
+      notes: typeof rawDay.notes === "string" ? rawDay.notes : "",
+      updatedAt: rawDay.updatedAt,
+    };
+
+    if (normalizedItems.length > 0 || hasDayLogContent(day)) {
+      dataStore[dateKey] = day;
+      if (hasDayLogContent(day)) {
+        dayContentCount++;
+      }
     }
   }
 
@@ -777,37 +1050,75 @@ export function prepareImportSnapshot(
 ): PlannerSnapshot {
   const userPrefix = userId.slice(0, 8);
   const taskIdMap = new Map<string, string>();
-  const getTaskId = (oldId: string) => {
+  const usedIds = new Set<string>();
+  let fallbackCounter = 0;
+
+  const prefixId = (rawId: unknown): string => {
+    const oldId =
+      typeof rawId === "string" && rawId.trim() !== ""
+        ? rawId.trim()
+        : `local_${Date.now()}_${++fallbackCounter}`;
     if (taskIdMap.has(oldId)) return taskIdMap.get(oldId)!;
     const nextId = oldId.startsWith(`${userPrefix}_`) ? oldId : `${userPrefix}_${oldId}`;
     taskIdMap.set(oldId, nextId);
     return nextId;
   };
 
-  const taskBank = snapshot.taskBank.map((t) => ({
-    ...t,
-    id: getTaskId(t.id),
-  }));
+  const reserveUniqueId = (preferredId: string, dateKey?: string): string => {
+    let candidate = preferredId;
+    if (usedIds.has(candidate) && dateKey) {
+      candidate = `inst_${dateKey}_${preferredId}`;
+    }
+    let suffix = 1;
+    while (usedIds.has(candidate)) {
+      candidate = `${preferredId}_${suffix++}`;
+    }
+    usedIds.add(candidate);
+    return candidate;
+  };
 
-  const deletedTasks = snapshot.deletedTasks.map((t) => ({
-    ...t,
-    id: getTaskId(t.id),
-  }));
+  const taskBank = (snapshot.taskBank || []).map((t) => {
+    const id = reserveUniqueId(prefixId(t.id));
+    return { ...t, id };
+  });
 
+  const deletedTasks = (snapshot.deletedTasks || []).map((t) => {
+    const id = reserveUniqueId(prefixId(t.id));
+    return { ...t, id };
+  });
+
+  const importNow = new Date().toISOString();
   const dataStore: TaskData = {};
-  for (const [dateKey, day] of Object.entries(snapshot.dataStore)) {
+  for (const [dateKey, day] of Object.entries(snapshot.dataStore || {})) {
     if (!day) continue;
+    const mappedItems: TaskItem[] = [];
+    for (let idx = 0; idx < (day.items || []).length; idx++) {
+      const item = day.items[idx];
+      if (!item || item.isGhost || isRecurringInstance(item)) continue;
+      const mappedMasterId = item.master_id ? prefixId(item.master_id) : prefixId(item.id);
+      const baseItemId = prefixId(item.id || `day_${dateKey}_${idx}`);
+      const uniqueItemId = reserveUniqueId(baseItemId, dateKey);
+      mappedItems.push({
+        ...item,
+        id: uniqueItemId,
+        master_id: mappedMasterId,
+        due_date: dateKey,
+      });
+    }
+
     dataStore[dateKey] = {
       ...day,
-      items: (day.items || []).map((item) => ({
-        ...item,
-        id: getTaskId(item.id),
-        master_id: item.master_id ? getTaskId(item.master_id) : item.master_id,
-      })),
+      items: mappedItems,
+      meals: Array.isArray(day.meals) ? day.meals : [],
+      water: typeof day.water === "number" ? day.water : 0,
+      steps: typeof day.steps === "string" ? day.steps : "",
+      step_goal: day.step_goal || "10000",
+      notes: typeof day.notes === "string" ? day.notes : "",
+      updatedAt: day.updatedAt || importNow,
     };
   }
 
-  const recurringTasks = snapshot.recurringTasks.map((rt) => ({
+  const recurringTasks = (snapshot.recurringTasks || []).map((rt) => ({
     ...rt,
     id: rt.id.startsWith(`${userPrefix}_`) ? rt.id : `${userPrefix}_${rt.id}`,
   }));
@@ -819,6 +1130,103 @@ export function prepareImportSnapshot(
     dataStore,
     recurringTasks,
   };
+}
+
+export function mergePlannerSnapshots(
+  primary: PlannerSnapshot,
+  incoming: PlannerSnapshot
+): PlannerSnapshot {
+  const mergeById = <T extends { id: string }>(base: T[], added: T[]): T[] => {
+    const map = new Map<string, T>();
+    for (const item of base) map.set(item.id, item);
+    for (const item of added) {
+      if (!map.has(item.id)) map.set(item.id, item);
+    }
+    return Array.from(map.values());
+  };
+
+  const mergedStore: TaskData = {};
+  const allDates = new Set([
+    ...Object.keys(primary.dataStore || {}),
+    ...Object.keys(incoming.dataStore || {}),
+  ]);
+
+  for (const dKey of allDates) {
+    const pDay = primary.dataStore?.[dKey];
+    const iDay = incoming.dataStore?.[dKey];
+    if (pDay && !iDay) {
+      mergedStore[dKey] = pDay;
+    } else if (!pDay && iDay) {
+      mergedStore[dKey] = iDay;
+    } else if (pDay && iDay) {
+      const pHasContent = hasDayLogContent(pDay);
+      const iHasContent = hasDayLogContent(iDay);
+      const pTs = pDay.updatedAt ? Date.parse(pDay.updatedAt) : NaN;
+      const iTs = iDay.updatedAt ? Date.parse(iDay.updatedAt) : NaN;
+
+      let chosenLog = pDay;
+      if (!pHasContent && iHasContent) {
+        chosenLog = iDay;
+      } else if (pHasContent && iHasContent && Number.isFinite(iTs) && (!Number.isFinite(pTs) || iTs > pTs)) {
+        chosenLog = iDay;
+      }
+
+      mergedStore[dKey] = {
+        items: mergeById(pDay.items || [], iDay.items || []),
+        meals: chosenLog.meals.length > 0 ? chosenLog.meals : (pDay.meals.length > 0 ? pDay.meals : iDay.meals),
+        water: Math.max(pDay.water || 0, iDay.water || 0),
+        steps: chosenLog.steps || pDay.steps || iDay.steps,
+        step_goal:
+          chosenLog.step_goal !== "10000"
+            ? chosenLog.step_goal
+            : pDay.step_goal !== "10000"
+            ? pDay.step_goal
+            : iDay.step_goal || "10000",
+        notes: chosenLog.notes || pDay.notes || iDay.notes,
+        updatedAt: chosenLog.updatedAt || pDay.updatedAt || iDay.updatedAt,
+      };
+    }
+  }
+
+  return {
+    categories: mergeById(primary.categories || [], incoming.categories || []),
+    tags: mergeById(primary.tags || [], incoming.tags || []),
+    taskBank: mergeById(primary.taskBank || [], incoming.taskBank || []),
+    deletedTasks: mergeById(primary.deletedTasks || [], incoming.deletedTasks || []),
+    dataStore: mergedStore,
+    recurringTasks: mergeById(primary.recurringTasks || [], incoming.recurringTasks || []),
+    mealBank: mergeById(primary.mealBank || [], incoming.mealBank || []),
+    groceryStore: { ...(incoming.groceryStore || {}), ...(primary.groceryStore || {}) },
+    weeklyGoals: { ...(incoming.weeklyGoals || {}), ...(primary.weeklyGoals || {}) },
+    weeklyGoalHits: { ...(incoming.weeklyGoalHits || {}), ...(primary.weeklyGoalHits || {}) },
+    weeklyJournal: { ...(incoming.weeklyJournal || {}), ...(primary.weeklyJournal || {}) },
+    monthlyMilestones: { ...(incoming.monthlyMilestones || {}), ...(primary.monthlyMilestones || {}) },
+  };
+}
+
+function stripTimestampField(row: Record<string, unknown> | undefined): Record<string, unknown> | undefined {
+  if (!row) return undefined;
+  if (!("updated_at" in row) && !("created_at" in row)) return row;
+  const copy = { ...row };
+  delete copy.updated_at;
+  delete copy.created_at;
+  return copy;
+}
+
+function rowsContentEqual(
+  a: Record<string, unknown> | undefined,
+  b: Record<string, unknown> | undefined
+): boolean {
+  if (!a && !b) return true;
+  if (!a || !b) return false;
+  return JSON.stringify(stripTimestampField(a)) === JSON.stringify(stripTimestampField(b));
+}
+
+function getRowTimestampMs(row: Record<string, unknown> | undefined): number {
+  if (!row) return NaN;
+  const raw = row.updated_at ?? row.created_at;
+  if (typeof raw !== "string" || !raw) return NaN;
+  return Date.parse(raw);
 }
 
 async function syncSingleKeyTable(
@@ -833,7 +1241,7 @@ async function syncSingleKeyTable(
   const upserts: Record<string, unknown>[] = [];
   for (const [key, row] of nextMap.entries()) {
     const prev = prevMap.get(key);
-    if (!prev || JSON.stringify(prev) !== JSON.stringify(row)) {
+    if (!prev || !rowsContentEqual(prev, row)) {
       upserts.push(row);
     }
   }
@@ -849,7 +1257,10 @@ async function syncSingleKeyTable(
     const { error } = await supabase
       .from(table)
       .upsert(upserts, { onConflict: conflictTarget });
-    if (error) throw error;
+    if (error) {
+      console.error(`[Stride Sync] Upsert error on ${table}:`, error);
+      throw error;
+    }
   }
 
   if (deletes.length > 0) {
@@ -858,7 +1269,10 @@ async function syncSingleKeyTable(
       .delete()
       .eq("user_id", userId)
       .in(keyCol, deletes);
-    if (error) throw error;
+    if (error) {
+      console.error(`[Stride Sync] Delete error on ${table}:`, error);
+      throw error;
+    }
   }
 }
 
@@ -880,4 +1294,440 @@ export async function syncTableDiffs(
     syncSingleKeyTable(supabase, "weekly_journal", "week_key", userId, prevTables.weekly_journal, nextTables.weekly_journal, "user_id,week_key"),
     syncSingleKeyTable(supabase, "monthly_milestones", "month_key", userId, prevTables.monthly_milestones, nextTables.monthly_milestones, "user_id,month_key"),
   ]);
+}
+
+export async function upsertDailyTaskAndLog(
+  supabase: SupabaseClient,
+  userId: string,
+  params: {
+    dateKey: string;
+    day: DayTasks;
+    scheduledTasks?: Array<{ dateKey: string; item: TaskItem }>;
+    masterTask?: MasterTask;
+    extraDayLogs?: Array<{ dateKey: string; day: DayTasks }>;
+    extraTag?: TagItem;
+    extraCategory?: CategoryItem;
+  }
+): Promise<{
+  upsertedTaskRows: Record<string, unknown>[];
+  upsertedDayLogRows: Record<string, unknown>[];
+}> {
+  if (params.extraCategory) {
+    const { error: catErr } = await supabase.from("categories").upsert(
+      [
+        {
+          id: params.extraCategory.id,
+          user_id: userId,
+          name: params.extraCategory.name,
+        },
+      ],
+      { onConflict: "user_id,id" }
+    );
+    if (catErr) {
+      console.error("[Stride Sync] Failed to upsert category:", catErr);
+      throw catErr;
+    }
+  }
+
+  if (params.extraTag) {
+    const { error: tagErr } = await supabase.from("tags").upsert(
+      [
+        {
+          id: params.extraTag.id,
+          user_id: userId,
+          name: params.extraTag.name,
+          color: params.extraTag.color,
+          category_id: params.extraTag.category_id || "general",
+        },
+      ],
+      { onConflict: "user_id,id" }
+    );
+    if (tagErr) {
+      console.error("[Stride Sync] Failed to upsert tag:", tagErr);
+      throw tagErr;
+    }
+  }
+
+  const upsertedTaskRows: Record<string, unknown>[] = [];
+  const seenTaskIds = new Set<string>();
+
+  if (params.masterTask) {
+    const mRow = buildMasterTaskRow(userId, params.masterTask, null);
+    upsertedTaskRows.push(mRow);
+    seenTaskIds.add(params.masterTask.id);
+  }
+
+  for (const entry of params.scheduledTasks || []) {
+    if (!entry.item || entry.item.isGhost || isRecurringInstance(entry.item)) continue;
+    const rowId = seenTaskIds.has(entry.item.id)
+      ? `inst_${entry.dateKey}_${entry.item.id}`
+      : entry.item.id;
+    seenTaskIds.add(rowId);
+    upsertedTaskRows.push(buildScheduledTaskRow(userId, entry.dateKey, entry.item, rowId));
+  }
+
+  if (upsertedTaskRows.length > 0) {
+    const { error: taskErr } = await supabase
+      .from("tasks")
+      .upsert(upsertedTaskRows, { onConflict: "id" });
+    if (taskErr) {
+      console.error("[Stride Sync] Failed to upsert task(s):", taskErr);
+      throw taskErr;
+    }
+  }
+
+  const nowIso = new Date().toISOString();
+  const dayLogMap = new Map<string, DayTasks>();
+  dayLogMap.set(params.dateKey, params.day);
+  for (const extra of params.extraDayLogs || []) {
+    dayLogMap.set(extra.dateKey, extra.day);
+  }
+
+  const upsertedDayLogRows: Record<string, unknown>[] = [];
+  for (const [dKey, dVal] of dayLogMap.entries()) {
+    upsertedDayLogRows.push(buildDayLogRow(userId, dKey, dVal, nowIso));
+  }
+
+  if (upsertedDayLogRows.length > 0) {
+    const { error: logErr } = await supabase
+      .from("day_logs")
+      .upsert(upsertedDayLogRows, { onConflict: "user_id,date" });
+    if (logErr) {
+      console.error("[Stride Sync] Failed to upsert day_logs:", logErr);
+      throw logErr;
+    }
+  }
+
+  return { upsertedTaskRows, upsertedDayLogRows };
+}
+
+export async function upsertRecurringTaskRow(
+  supabase: SupabaseClient,
+  userId: string,
+  rule: RecurringTask
+): Promise<Record<string, unknown>> {
+  const row = buildRecurringTaskRow(userId, rule);
+  const { error } = await supabase
+    .from("recurring_tasks")
+    .upsert([row], { onConflict: "id" });
+  if (error) {
+    console.error("[Stride Sync] Failed to upsert recurring_task:", error);
+    throw error;
+  }
+  return row;
+}
+
+type MergeTableOptions = {
+  isTimestamped?: boolean;
+  isDayLog?: boolean;
+  preventEmptyOverwrite?: boolean;
+  explicitDeletes?: Set<string>;
+};
+
+function mergeSingleTableThreeWay(
+  prevMap: Map<string, Record<string, unknown>>,
+  localMap: Map<string, Record<string, unknown>>,
+  cloudMap: Map<string, Record<string, unknown>>,
+  options: MergeTableOptions = {}
+): {
+  merged: Map<string, Record<string, unknown>>;
+  upserts: Record<string, unknown>[];
+  deletes: string[];
+  pulledFromCloud: boolean;
+} {
+  const merged = new Map<string, Record<string, unknown>>();
+  const upserts: Record<string, unknown>[] = [];
+  const deletes: string[] = [];
+  let pulledFromCloud = false;
+
+  const localIsCompletelyEmpty = localMap.size === 0 && cloudMap.size > 0;
+  const allKeys = new Set([...prevMap.keys(), ...localMap.keys(), ...cloudMap.keys()]);
+
+  for (const key of allKeys) {
+    const prev = prevMap.get(key);
+    const local = localMap.get(key);
+    const cloud = cloudMap.get(key);
+
+    if (local && !cloud) {
+      if (prev && rowsContentEqual(local, prev)) {
+        // Removed on another device; do not resurrect.
+        pulledFromCloud = true;
+      } else {
+        merged.set(key, local);
+        upserts.push(local);
+      }
+      continue;
+    }
+
+    if (!local && cloud) {
+      if (!prev) {
+        // Added on another device -> pull into local.
+        merged.set(key, cloud);
+        pulledFromCloud = true;
+      } else if (options.isDayLog) {
+        // Never delete existing day_logs simply because local state became empty.
+        merged.set(key, cloud);
+        pulledFromCloud = true;
+      } else if (
+        options.preventEmptyOverwrite &&
+        localIsCompletelyEmpty &&
+        !options.explicitDeletes?.has(key)
+      ) {
+        // Guard: empty local state must never wipe existing Supabase records.
+        merged.set(key, cloud);
+        pulledFromCloud = true;
+      } else if (!rowsContentEqual(cloud, prev)) {
+        // Cloud was modified on another device -> keep cloud rather than deleting.
+        merged.set(key, cloud);
+        pulledFromCloud = true;
+      } else {
+        // Intentionally deleted locally and unchanged on cloud.
+        deletes.push(key);
+      }
+      continue;
+    }
+
+    if (local && cloud) {
+      if (rowsContentEqual(local, cloud)) {
+        merged.set(key, cloud);
+        continue;
+      }
+
+      if (options.isDayLog) {
+        const localEmpty = !hasDayLogContent(local);
+        const cloudHasData = hasDayLogContent(cloud);
+        const prevHadData = prev ? hasDayLogContent(prev) : false;
+
+        if (localEmpty && cloudHasData && !prevHadData) {
+          // Empty local day_logs shell must never overwrite existing cloud day_logs data.
+          merged.set(key, cloud);
+          pulledFromCloud = true;
+          continue;
+        }
+      }
+
+      if (prev && rowsContentEqual(local, prev)) {
+        // Only cloud changed.
+        merged.set(key, cloud);
+        pulledFromCloud = true;
+      } else if (prev && rowsContentEqual(cloud, prev)) {
+        // Only local changed.
+        merged.set(key, local);
+        upserts.push(local);
+      } else if (options.isTimestamped || options.isDayLog) {
+        // Both differ (or no baseline): compare updated_at timestamps.
+        const localTs = getRowTimestampMs(local);
+        const cloudTs = getRowTimestampMs(cloud);
+
+        if (Number.isFinite(cloudTs) && (!Number.isFinite(localTs) || cloudTs > localTs)) {
+          merged.set(key, cloud);
+          pulledFromCloud = true;
+        } else if (Number.isFinite(localTs) && (!Number.isFinite(cloudTs) || localTs > cloudTs)) {
+          merged.set(key, local);
+          upserts.push(local);
+        } else if (options.isDayLog) {
+          // Equal or missing timestamps: merge non-empty fields safely.
+          const mergedDayRow: Record<string, unknown> = {
+            ...cloud,
+            meals:
+              Array.isArray(local.meals) && local.meals.length > 0
+                ? local.meals
+                : Array.isArray(cloud.meals)
+                ? cloud.meals
+                : [],
+            water: Math.max(Number(local.water) || 0, Number(cloud.water) || 0),
+            steps: String(local.steps || cloud.steps || ""),
+            step_goal:
+              local.step_goal && local.step_goal !== "10000"
+                ? local.step_goal
+                : cloud.step_goal || "10000",
+            notes: String(local.notes || cloud.notes || ""),
+            updated_at: new Date().toISOString(),
+          };
+          merged.set(key, mergedDayRow);
+          if (!rowsContentEqual(mergedDayRow, cloud)) {
+            upserts.push(mergedDayRow);
+          }
+          if (!rowsContentEqual(mergedDayRow, local)) {
+            pulledFromCloud = true;
+          }
+        } else {
+          merged.set(key, cloud);
+          pulledFromCloud = true;
+        }
+      } else {
+        // Non-timestamped table conflict: preserve local edit if explicitly changed, else cloud.
+        merged.set(key, local);
+        upserts.push(local);
+      }
+    }
+  }
+
+  return { merged, upserts, deletes, pulledFromCloud };
+}
+
+export async function safeSyncSnapshotWithCloud(
+  supabase: SupabaseClient,
+  userId: string,
+  prevTables: SerializedTables,
+  currentSnapshot: PlannerSnapshot,
+  explicitDeletedTaskIds?: Set<string>
+): Promise<{
+  mergedSnapshot: PlannerSnapshot;
+  syncedTables: SerializedTables;
+  didPullCloudChanges: boolean;
+}> {
+  const { cloudTables } = await fetchAllPlannerData(supabase, userId);
+  const localTables = serializeSnapshotToTables(userId, currentSnapshot);
+
+  const localHasNoTasksOrLogs =
+    localTables.tasks.size === 0 && localTables.day_logs.size === 0;
+  const cloudHasTasksOrLogs =
+    cloudTables.tasks.size > 0 || cloudTables.day_logs.size > 0;
+  const preventEmptyTasksOverwrite =
+    localHasNoTasksOrLogs &&
+    cloudHasTasksOrLogs &&
+    (!explicitDeletedTaskIds || explicitDeletedTaskIds.size === 0);
+
+  const catRes = mergeSingleTableThreeWay(
+    prevTables.categories,
+    localTables.categories,
+    cloudTables.categories
+  );
+  const tagRes = mergeSingleTableThreeWay(
+    prevTables.tags,
+    localTables.tags,
+    cloudTables.tags
+  );
+  const taskRes = mergeSingleTableThreeWay(
+    prevTables.tasks,
+    localTables.tasks,
+    cloudTables.tasks,
+    {
+      preventEmptyOverwrite: preventEmptyTasksOverwrite,
+      explicitDeletes: explicitDeletedTaskIds,
+    }
+  );
+  const recurRes = mergeSingleTableThreeWay(
+    prevTables.recurring_tasks,
+    localTables.recurring_tasks,
+    cloudTables.recurring_tasks,
+    { preventEmptyOverwrite: localTables.recurring_tasks.size === 0 }
+  );
+  const dayLogRes = mergeSingleTableThreeWay(
+    prevTables.day_logs,
+    localTables.day_logs,
+    cloudTables.day_logs,
+    { isDayLog: true, preventEmptyOverwrite: true }
+  );
+  const mealRes = mergeSingleTableThreeWay(
+    prevTables.meal_bank,
+    localTables.meal_bank,
+    cloudTables.meal_bank,
+    { preventEmptyOverwrite: localTables.meal_bank.size === 0 }
+  );
+  const groceryRes = mergeSingleTableThreeWay(
+    prevTables.grocery_store,
+    localTables.grocery_store,
+    cloudTables.grocery_store,
+    { isTimestamped: true, preventEmptyOverwrite: true }
+  );
+  const goalsRes = mergeSingleTableThreeWay(
+    prevTables.weekly_goals,
+    localTables.weekly_goals,
+    cloudTables.weekly_goals,
+    { isTimestamped: true, preventEmptyOverwrite: true }
+  );
+  const journalRes = mergeSingleTableThreeWay(
+    prevTables.weekly_journal,
+    localTables.weekly_journal,
+    cloudTables.weekly_journal,
+    { isTimestamped: true, preventEmptyOverwrite: true }
+  );
+  const milestoneRes = mergeSingleTableThreeWay(
+    prevTables.monthly_milestones,
+    localTables.monthly_milestones,
+    cloudTables.monthly_milestones,
+    { isTimestamped: true, preventEmptyOverwrite: true }
+  );
+
+  const applyTableOps = async (
+    table: string,
+    keyCol: string,
+    conflictTarget: string,
+    upserts: Record<string, unknown>[],
+    deletes: string[],
+    withUpdatedAt = false
+  ) => {
+    if (upserts.length > 0) {
+      const nowIso = new Date().toISOString();
+      const payload = withUpdatedAt
+        ? upserts.map((r) => ({ ...r, updated_at: r.updated_at || nowIso }))
+        : upserts;
+      const { error } = await supabase
+        .from(table)
+        .upsert(payload, { onConflict: conflictTarget });
+      if (error) {
+        console.error(`[Stride Sync] Upsert error on ${table}:`, error);
+        throw error;
+      }
+    }
+    if (deletes.length > 0) {
+      const { error } = await supabase
+        .from(table)
+        .delete()
+        .eq("user_id", userId)
+        .in(keyCol, deletes);
+      if (error) {
+        console.error(`[Stride Sync] Delete error on ${table}:`, error);
+        throw error;
+      }
+    }
+  };
+
+  await Promise.all([
+    applyTableOps("categories", "id", "user_id,id", catRes.upserts, catRes.deletes),
+    applyTableOps("tags", "id", "user_id,id", tagRes.upserts, tagRes.deletes),
+    applyTableOps("tasks", "id", "id", taskRes.upserts, taskRes.deletes),
+    applyTableOps("recurring_tasks", "id", "id", recurRes.upserts, recurRes.deletes),
+    applyTableOps("day_logs", "date", "user_id,date", dayLogRes.upserts, dayLogRes.deletes, true),
+    applyTableOps("meal_bank", "id", "user_id,id", mealRes.upserts, mealRes.deletes),
+    applyTableOps("grocery_store", "week_key", "user_id,week_key", groceryRes.upserts, groceryRes.deletes, true),
+    applyTableOps("weekly_goals", "week_key", "user_id,week_key", goalsRes.upserts, goalsRes.deletes, true),
+    applyTableOps("weekly_journal", "week_key", "user_id,week_key", journalRes.upserts, journalRes.deletes, true),
+    applyTableOps("monthly_milestones", "month_key", "user_id,month_key", milestoneRes.upserts, milestoneRes.deletes, true),
+  ]);
+
+  const syncedTables: SerializedTables = {
+    categories: catRes.merged,
+    tags: tagRes.merged,
+    tasks: taskRes.merged,
+    recurring_tasks: recurRes.merged,
+    day_logs: dayLogRes.merged,
+    meal_bank: mealRes.merged,
+    grocery_store: groceryRes.merged,
+    weekly_goals: goalsRes.merged,
+    weekly_journal: journalRes.merged,
+    monthly_milestones: milestoneRes.merged,
+  };
+
+  const didPullCloudChanges =
+    catRes.pulledFromCloud ||
+    tagRes.pulledFromCloud ||
+    taskRes.pulledFromCloud ||
+    recurRes.pulledFromCloud ||
+    dayLogRes.pulledFromCloud ||
+    mealRes.pulledFromCloud ||
+    groceryRes.pulledFromCloud ||
+    goalsRes.pulledFromCloud ||
+    journalRes.pulledFromCloud ||
+    milestoneRes.pulledFromCloud;
+
+  const mergedSnapshot = tablesToSnapshot(syncedTables);
+
+  return {
+    mergedSnapshot,
+    syncedTables,
+    didPullCloudChanges,
+  };
 }
