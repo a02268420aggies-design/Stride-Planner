@@ -1677,9 +1677,27 @@ export default function Home() {
     }
   }, [viewMode]);
   
+  const getWeekDates = (baseDate: Date) => {
+    const dates: string[] = [];
+    const d = new Date(baseDate);
+    const day = d.getDay();
+    const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+    const monday = new Date(d.setDate(diff));
+    for (let i = 0; i < 7; i++) {
+      const current = new Date(monday);
+      current.setDate(monday.getDate() + i);
+      dates.push(getDateKey(current));
+    }
+    return dates;
+  };
+  const weekDateKeys = getWeekDates(currentDate);
+
   // Weekly Strategic Context State
-  const [expandedDays, setExpandedDays] = useState<string[]>([dateKey]);
-  const [selectedWeekDate, setSelectedWeekDate] = useState<string>(dateKey);
+  const [expandedDate, setExpandedDate] = useState<string | null>(() => {
+    const todayKey = getDateKey(new Date());
+    return weekDateKeys.includes(todayKey) ? todayKey : null;
+  });
+  const selectedWeekDate = expandedDate ?? dateKey;
   
   // Weekly In-Line Add State
   const [activeInlineCol, setActiveInlineCol] = useState<string | null>(null);
@@ -1700,21 +1718,6 @@ export default function Home() {
 
   // Monthly Insights
   const [insightsViewMode, setInsightsViewMode] = useState<'weekly' | 'monthly'>('weekly');
-
-  const getWeekDates = (baseDate: Date) => {
-    const dates: string[] = [];
-    const d = new Date(baseDate);
-    const day = d.getDay();
-    const diff = d.getDate() - day + (day === 0 ? -6 : 1);
-    const monday = new Date(d.setDate(diff));
-    for (let i = 0; i < 7; i++) {
-      const current = new Date(monday);
-      current.setDate(monday.getDate() + i);
-      dates.push(getDateKey(current));
-    }
-    return dates;
-  };
-  const weekDateKeys = getWeekDates(currentDate);
 
   const getMonthDateKeys = (baseDate: Date) => {
     const dates: string[] = [];
@@ -4501,7 +4504,7 @@ export default function Home() {
     const gTotal = items.filter(t => goalsTagId && t.tag_id === goalsTagId).length;
 
     const ghosts = isBuffer ? [] : taskBank.filter(t => (t.due_date === colKey || t.dueDate === colKey) && !items.some(i => i.master_id === t.id) && !dismissedGhosts[colKey]?.includes(t.id));
-    const isExpanded = expandedDays.includes(colKey);
+    const isExpanded = expandedDate === colKey;
 
     const top5Items = [
       ...items.filter(t => t.is_priority && (!goalsTagId || t.tag_id !== goalsTagId)),
@@ -4530,23 +4533,18 @@ export default function Home() {
       >
         <div 
           onClick={() => {
-            setSelectedWeekDate(colKey);
-            if (isBuffer) {
-              setExpandedDays([colKey]);
-            } else {
-              setExpandedDays(prev => prev.includes(colKey) ? prev.filter(k => k !== colKey) : [...prev, colKey]);
-            }
+            setExpandedDate(prev => (prev === colKey ? null : colKey));
           }}
           className="flex items-center justify-between p-4 w-full text-left cursor-pointer"
         >
           <div className="flex items-center gap-3">
             <h3 className={cn(
               "text-lg font-black uppercase tracking-widest transition-colors",
-              selectedWeekDate === colKey ? "text-brand-navy dark:text-brand-sage" : "text-zinc-600 dark:text-zinc-400"
+              expandedDate === colKey ? "text-brand-navy dark:text-brand-sage" : "text-zinc-600 dark:text-zinc-400"
             )}>
               {isBuffer ? "Holding Pen (Buffer)" : new Date(colKey + 'T00:00:00').toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' })}
             </h3>
-            {selectedWeekDate === colKey && (
+            {expandedDate === colKey && (
                <span className="text-[10px] font-bold bg-brand-navy/10 text-brand-navy dark:bg-brand-sage/20 dark:text-brand-sage px-2 py-0.5 rounded-full uppercase tracking-widest shadow-sm">
                  Actively Planning
                </span>
