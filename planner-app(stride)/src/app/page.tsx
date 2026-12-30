@@ -6,7 +6,7 @@ import { ConcentricRings } from "@/components/ConcentricRings";
 import { cn } from "@/lib/utils";
 import confetti from "canvas-confetti";
 import { motion, AnimatePresence, Reorder, useDragControls } from "framer-motion";
-import { ChevronLeft, ChevronRight, ChevronDown, CalendarDays, Star, Library, Plus, ArrowRightToLine, CheckCircle2, X, Trash2, Tag, Clock, Calendar as CalendarIcon, AlignLeft, Utensils, Edit3, Palette, Droplets, Footprints, Search, Inbox, Filter, List, ListOrdered, CheckSquare, Bell, PackageCheck, RotateCcw, Maximize, Target, LineChart, ShoppingCart, ShoppingBag, Sparkles, FolderUp, GripVertical, Folder, Settings, Settings2, SlidersHorizontal, Repeat, Loader2 } from "lucide-react";
+import { ChevronLeft, ChevronRight, ChevronDown, CalendarDays, Star, Library, Plus, ArrowRightToLine, CheckCircle2, X, Trash2, Tag, Clock, Calendar as CalendarIcon, AlignLeft, Utensils, Edit3, Palette, Droplets, Footprints, Search, Inbox, Filter, List, ListOrdered, CheckSquare, Bell, PackageCheck, RotateCcw, Maximize, Target, LineChart, ShoppingCart, ShoppingBag, Sparkles, FolderUp, GripVertical, Folder, Settings, Settings2, SlidersHorizontal, Repeat, Loader2, AlertCircle, RefreshCw } from "lucide-react";
 import type { User } from "@supabase/supabase-js";
 import { createClient, isSupabaseConfigured } from "@/lib/supabase/client";
 import { AuthGate } from "@/components/AuthGate";
@@ -15,13 +15,15 @@ import { SettingsModal } from "@/components/SettingsModal";
 import {
   DEFAULT_CATEGORIES,
   DEFAULT_TAGS,
+  deleteTaskRowsImmediate,
   fetchAllPlannerData,
+  formatSupabaseError,
   mergePlannerSnapshots,
   prepareImportSnapshot,
+  pushLocalSnapshotDiffs,
   readLocalPlannerSnapshot,
   regenerateUserApiKey,
   safeSyncSnapshotWithCloud,
-  serializeSnapshotToTables,
   upsertDailyTaskAndLog,
   upsertRecurringTaskRow,
   type LocalStorageSummary,
@@ -1400,52 +1402,57 @@ export default function Home() {
     setIsTouchDevice(typeof window !== 'undefined' && (window.matchMedia("(hover: none)").matches || navigator.maxTouchPoints > 0));
     return () => window.removeEventListener('resize', handleResize);
   }, []);
-  const handleTodoReorder = (newOrder: string[], dateKey: string) => {
-    setDataStore((prev: any) => {
-      const dayData = prev[dateKey];
-      if (!dayData || !dayData.items) return prev;
-      const items = [...dayData.items].filter((i: any) => i.isGhost !== true);
-      let rank = 0;
-      newOrder.forEach((id) => {
-        if (!id.startsWith("empty-")) {
-          const idx = items.findIndex((t: any) => t.id === id);
-          if (idx !== -1) items[idx] = { ...items[idx], todo_rank: rank++ };
+  const reorderDaySection = (
+    newOrder: string[],
+    targetDateKey: string,
+    rankField: "todo_rank" | "priority_rank" | "goal_rank"
+  ) => {
+    const nowIso = new Date().toISOString();
+    const curStore = dataStoreRef.current;
+    const dayData = curStore[targetDateKey];
+    if (!dayData || !dayData.items) return;
+
+    const items = [...dayData.items].filter((i: any) => i.isGhost !== true);
+    const updatedTasks: TaskItem[] = [];
+    let rank = 0;
+    newOrder.forEach((id) => {
+      if (!id.startsWith("empty-")) {
+        const idx = items.findIndex((t: any) => t.id === id);
+        if (idx !== -1) {
+          const nextItem = { ...items[idx], [rankField]: rank++ };
+          items[idx] = nextItem;
+          if (!isRecurringInstance(nextItem)) {
+            updatedTasks.push(nextItem);
+          }
         }
-      });
-      return { ...prev, [dateKey]: { ...dayData, items } };
+      }
     });
+
+    const nextDay: DayTasks = { ...dayData, items, updatedAt: nowIso };
+    const nextStore: TaskData = { ...curStore, [targetDateKey]: nextDay };
+    dataStoreRef.current = nextStore;
+    localMutationVersionRef.current += 1;
+    setDataStore(nextStore);
+
+    if (updatedTasks.length > 0) {
+      syncDailyTaskImmediateRef.current?.({
+        dateKey: targetDateKey,
+        day: nextDay,
+        scheduledTasks: updatedTasks.map((item) => ({ dateKey: targetDateKey, item })),
+      });
+    }
+  };
+
+  const handleTodoReorder = (newOrder: string[], dateKey: string) => {
+    reorderDaySection(newOrder, dateKey, "todo_rank");
   };
 
   const handlePriorityReorder = (newOrder: string[], dateKey: string) => {
-    setDataStore((prev: any) => {
-      const dayData = prev[dateKey];
-      if (!dayData || !dayData.items) return prev;
-      const items = [...dayData.items].filter((i: any) => i.isGhost !== true);
-      let rank = 0;
-      newOrder.forEach((id) => {
-        if (!id.startsWith("empty-")) {
-          const idx = items.findIndex((t: any) => t.id === id);
-          if (idx !== -1) items[idx] = { ...items[idx], priority_rank: rank++ };
-        }
-      });
-      return { ...prev, [dateKey]: { ...dayData, items } };
-    });
+    reorderDaySection(newOrder, dateKey, "priority_rank");
   };
 
   const handleGoalReorder = (newOrder: string[], dateKey: string) => {
-    setDataStore((prev: any) => {
-      const dayData = prev[dateKey];
-      if (!dayData || !dayData.items) return prev;
-      const items = [...dayData.items].filter((i: any) => i.isGhost !== true);
-      let rank = 0;
-      newOrder.forEach((id) => {
-        if (!id.startsWith("empty-")) {
-          const idx = items.findIndex((t: any) => t.id === id);
-          if (idx !== -1) items[idx] = { ...items[idx], goal_rank: rank++ };
-        }
-      });
-      return { ...prev, [dateKey]: { ...dayData, items } };
-    });
+    reorderDaySection(newOrder, dateKey, "goal_rank");
   };
   const router = useRouter();
   const [isPulsingToday, setIsPulsingToday] = useState(false);
@@ -1458,6 +1465,17 @@ export default function Home() {
   const [editingTask, setEditingTask] = useState<MasterTask | null>(null);
   const dataStoreRef = useRef<TaskData>({});
   const taskBankRef = useRef<MasterTask[]>([]);
+  const categoriesRef = useRef<CategoryItem[]>(defaultCategories);
+  const tagsRef = useRef<TagItem[]>(defaultTags);
+  const deletedTasksRef = useRef<DeletedTask[]>([]);
+  const recurringTasksRef = useRef<RecurringTask[]>([]);
+  const mealBankRef = useRef<MealItem[]>([]);
+  const groceryStoreRef = useRef<Record<string, GroceryStoreWeek>>({});
+  const weeklyGoalsRef = useRef<Record<string, [string, string, string]>>({});
+  const weeklyGoalHitsRef = useRef<Record<string, [number, number, number]>>({});
+  const weeklyJournalRef = useRef<Record<string, { takeaway: string; proud: string }>>({});
+  const monthlyMilestonesRef = useRef<Record<string, string[]>>({});
+  const localMutationVersionRef = useRef<number>(0);
   const explicitDeletedTaskIdsRef = useRef<Set<string>>(new Set());
   const syncDailyTaskImmediateRef = useRef<
     | ((params: {
@@ -1471,6 +1489,10 @@ export default function Home() {
       }) => void)
     | null
   >(null);
+  const syncDeleteTasksImmediateRef = useRef<
+    | ((taskIds: string[], targetDateKey?: string, day?: DayTasks) => void)
+    | null
+  >(null);
   const syncRecurringImmediateRef = useRef<((rule: RecurringTask) => void) | null>(null);
 
   const handleSaveEditedTask = (updatedTask: MasterTask) => {
@@ -1479,7 +1501,9 @@ export default function Home() {
     const curStore = dataStoreRef.current;
     const isInBank = curBank.some((t) => t.id === updatedTask.id);
     if (isInBank) {
-      setTaskBank((prev) => prev.map((t) => (t.id === updatedTask.id ? updatedTask : t)));
+      const nextBank = curBank.map((t) => (t.id === updatedTask.id ? updatedTask : t));
+      taskBankRef.current = nextBank;
+      setTaskBank(nextBank);
     }
 
     const oldMasterTask = curBank.find((t) => t.id === updatedTask.id);
@@ -1532,8 +1556,13 @@ export default function Home() {
               ...item,
               text: updatedTask.text,
               tag_id: updatedTask.tag_id,
+              time: updatedTask.time,
+              notes: updatedTask.notes,
               is_priority: updatedTask.is_priority ?? item.is_priority,
-              is_goal: updatedTask.is_goal ?? item.is_goal,
+              is_goal: Boolean(
+                updatedTask.is_goal ??
+                  (goalsTagId && updatedTask.tag_id === goalsTagId ? true : item.is_goal)
+              ),
               due_date: key,
               dueDate: updatedTask.dueDate,
               nudgeDate: updatedTask.nudgeDate,
@@ -1556,6 +1585,8 @@ export default function Home() {
       }
     });
 
+    dataStoreRef.current = next;
+    localMutationVersionRef.current += 1;
     setDataStore(next);
     setEditingTask(null);
 
@@ -1565,6 +1596,9 @@ export default function Home() {
     const extraDayLogs = Array.from(affectedDayKeys)
       .filter((k) => k !== primaryDateKey && next[k])
       .map((k) => ({ dateKey: k, day: next[k] }));
+    const editedTag = updatedTask.tag_id
+      ? tagsRef.current.find((t) => t.id === updatedTask.tag_id)
+      : undefined;
 
     syncDailyTaskImmediateRef.current?.({
       dateKey: primaryDateKey,
@@ -1572,6 +1606,7 @@ export default function Home() {
       scheduledTasks: updatedScheduledTasks,
       masterTask: isInBank ? updatedTask : undefined,
       extraDayLogs,
+      extraTag: editedTag,
     });
   };
 
@@ -1733,6 +1768,7 @@ export default function Home() {
   };
 
   useEffect(() => {
+    weeklyJournalRef.current = weeklyJournal;
     if (supabaseConfigured && !isCloudReady && !offlineBypass) return;
     try { localStorage.setItem('stride-weekly-journal', JSON.stringify(weeklyJournal)); } catch {}
   }, [weeklyJournal]);
@@ -1751,11 +1787,13 @@ export default function Home() {
   });
 
   useEffect(() => {
+    tagsRef.current = tags;
     if (supabaseConfigured && !isCloudReady && !offlineBypass) return;
     try { localStorage.setItem('stride-tags', JSON.stringify(tags)); } catch {}
   }, [tags]);
 
   useEffect(() => {
+    monthlyMilestonesRef.current = monthlyMilestones;
     if (supabaseConfigured && !isCloudReady && !offlineBypass) return;
     try { localStorage.setItem('stride-monthly-milestones', JSON.stringify(monthlyMilestones)); } catch {}
   }, [monthlyMilestones]);
@@ -1779,6 +1817,7 @@ export default function Home() {
   });
 
   useEffect(() => {
+    categoriesRef.current = categories;
     if (supabaseConfigured && !isCloudReady && !offlineBypass) return;
     try { localStorage.setItem('stride-categories', JSON.stringify(categories)); } catch {}
   }, [categories]);
@@ -1847,11 +1886,13 @@ export default function Home() {
   });
 
   useEffect(() => {
+    mealBankRef.current = mealBank;
     if (supabaseConfigured && !isCloudReady && !offlineBypass) return;
     try { localStorage.setItem('stride-meal-bank', JSON.stringify(mealBank)); } catch {}
   }, [mealBank]);
 
   useEffect(() => {
+    groceryStoreRef.current = groceryStore;
     if (supabaseConfigured && !isCloudReady && !offlineBypass) return;
     try { localStorage.setItem('stride-grocery-store', JSON.stringify(groceryStore)); } catch {}
   }, [groceryStore]);
@@ -2025,11 +2066,13 @@ export default function Home() {
   }, [isBankOpen]);
 
   useEffect(() => {
+    deletedTasksRef.current = deletedTasks;
     if (supabaseConfigured && !isCloudReady && !offlineBypass) return;
     try { localStorage.setItem('stride-deleted-tasks', JSON.stringify(deletedTasks)); } catch {}
   }, [deletedTasks]);
 
   useEffect(() => {
+    recurringTasksRef.current = recurringTasks;
     if (supabaseConfigured && !isCloudReady && !offlineBypass) return;
     try { localStorage.setItem(RECURRING_TASKS_STORAGE_KEY, JSON.stringify(recurringTasks)); } catch {}
   }, [recurringTasks]);
@@ -2147,11 +2190,13 @@ export default function Home() {
   });
 
   useEffect(() => {
+    weeklyGoalsRef.current = weeklyGoals;
     if (supabaseConfigured && !isCloudReady && !offlineBypass) return;
     try { localStorage.setItem('stride-weekly-goals', JSON.stringify(weeklyGoals)); } catch {}
   }, [weeklyGoals]);
 
   useEffect(() => {
+    weeklyGoalHitsRef.current = weeklyGoalHits;
     if (supabaseConfigured && !isCloudReady && !offlineBypass) return;
     try { localStorage.setItem('stride-weekly-goal-hits', JSON.stringify(weeklyGoalHits)); } catch {}
   }, [weeklyGoalHits]);
@@ -2177,6 +2222,7 @@ export default function Home() {
   const suppressNextAutoSyncRef = useRef<boolean>(false);
   const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
   const lastFocusSyncAtRef = useRef<number>(0);
+  const lastLocalSyncAtRef = useRef<number>(0);
 
   const enqueueSync = useCallback((task: () => Promise<void>) => {
     const next = syncQueueRef.current.then(task, task);
@@ -2204,9 +2250,39 @@ export default function Home() {
     } catch {}
   }, []);
 
+  const retryCloudSyncRef = useRef<(() => void) | null>(null);
+  const isCloudReadyRef = useRef<boolean>(false);
+
+  const getLatestSnapshot = useCallback((): PlannerSnapshot => {
+    return {
+      categories: categoriesRef.current,
+      tags: tagsRef.current,
+      taskBank: taskBankRef.current,
+      deletedTasks: deletedTasksRef.current,
+      dataStore: dataStoreRef.current,
+      recurringTasks: recurringTasksRef.current,
+      mealBank: mealBankRef.current,
+      groceryStore: groceryStoreRef.current,
+      weeklyGoals: weeklyGoalsRef.current,
+      weeklyGoalHits: weeklyGoalHitsRef.current,
+      weeklyJournal: weeklyJournalRef.current,
+      monthlyMilestones: monthlyMilestonesRef.current,
+    };
+  }, []);
+
   const applyPlannerSnapshot = useCallback((snapshot: PlannerSnapshot) => {
-    dataStoreRef.current = snapshot.dataStore;
+    categoriesRef.current = snapshot.categories;
+    tagsRef.current = snapshot.tags;
     taskBankRef.current = snapshot.taskBank;
+    deletedTasksRef.current = snapshot.deletedTasks;
+    dataStoreRef.current = snapshot.dataStore;
+    recurringTasksRef.current = snapshot.recurringTasks;
+    mealBankRef.current = snapshot.mealBank;
+    groceryStoreRef.current = snapshot.groceryStore;
+    weeklyGoalsRef.current = snapshot.weeklyGoals;
+    weeklyGoalHitsRef.current = snapshot.weeklyGoalHits;
+    weeklyJournalRef.current = snapshot.weeklyJournal;
+    monthlyMilestonesRef.current = snapshot.monthlyMilestones;
     setCategories(snapshot.categories);
     setTags(snapshot.tags);
     setTaskBank(snapshot.taskBank);
@@ -2231,7 +2307,15 @@ export default function Home() {
       extraTag?: TagItem;
       extraCategory?: CategoryItem;
     }) => {
-      if (!supabaseConfigured || !isCloudReady || !authUser) return;
+      if (!supabaseConfigured || !authUser) return;
+      if (!isCloudReady) {
+        const msg =
+          "Cloud sync is not ready yet (initial Supabase load did not finish). Changes are not saved to Supabase.";
+        console.warn("[Stride Sync] Skipping immediate upsert:", msg);
+        setSyncStatus("error");
+        setSyncError((prev) => prev || msg);
+        return;
+      }
       const userId = authUser.id;
       enqueueSync(async () => {
         setSyncStatus("syncing");
@@ -2242,6 +2326,7 @@ export default function Home() {
             userId,
             params
           );
+          lastLocalSyncAtRef.current = Date.now();
           if (lastSyncedTablesRef.current) {
             for (const row of upsertedTaskRows) {
               if (typeof row.id === "string") {
@@ -2273,9 +2358,60 @@ export default function Home() {
           setSyncStatus("synced");
           setSyncError(null);
         } catch (err) {
+          const formatted = formatSupabaseError(err, "Failed to sync task to cloud.");
           console.error("[Stride Sync] Immediate daily task sync failed:", err);
           setSyncStatus("error");
-          setSyncError(err instanceof Error ? err.message : "Failed to sync task to cloud.");
+          setSyncError(formatted);
+        }
+      });
+    },
+    [supabaseConfigured, isCloudReady, authUser, enqueueSync]
+  );
+
+  const syncDeleteTasksImmediate = useCallback(
+    (taskIds: string[], targetDateKey?: string, day?: DayTasks) => {
+      if (!supabaseConfigured || !authUser) return;
+      if (!isCloudReady) {
+        const msg =
+          "Cloud sync is not ready yet (initial Supabase load did not finish). Deletion was not saved to Supabase.";
+        console.warn("[Stride Sync] Skipping immediate delete:", msg);
+        setSyncStatus("error");
+        setSyncError((prev) => prev || msg);
+        return;
+      }
+      const userId = authUser.id;
+      enqueueSync(async () => {
+        setSyncStatus("syncing");
+        try {
+          const supabase = createClient();
+          const deletedIds = await deleteTaskRowsImmediate(supabase, userId, taskIds);
+          let upsertedDayLogRows: Record<string, unknown>[] = [];
+          if (targetDateKey && day) {
+            const logRes = await upsertDailyTaskAndLog(supabase, userId, {
+              dateKey: targetDateKey,
+              day,
+            });
+            upsertedDayLogRows = logRes.upsertedDayLogRows;
+          }
+          lastLocalSyncAtRef.current = Date.now();
+          if (lastSyncedTablesRef.current) {
+            for (const id of deletedIds) {
+              lastSyncedTablesRef.current.tasks.delete(id);
+              explicitDeletedTaskIdsRef.current.delete(id);
+            }
+            for (const logRow of upsertedDayLogRows) {
+              if (typeof logRow.date === "string") {
+                lastSyncedTablesRef.current.day_logs.set(logRow.date, logRow);
+              }
+            }
+          }
+          setSyncStatus("synced");
+          setSyncError(null);
+        } catch (err) {
+          const formatted = formatSupabaseError(err, "Failed to delete task from cloud.");
+          console.error("[Stride Sync] Immediate task delete failed:", err);
+          setSyncStatus("error");
+          setSyncError(formatted);
         }
       });
     },
@@ -2291,15 +2427,17 @@ export default function Home() {
         try {
           const supabase = createClient();
           const row = await upsertRecurringTaskRow(supabase, userId, rule);
+          lastLocalSyncAtRef.current = Date.now();
           if (lastSyncedTablesRef.current) {
             lastSyncedTablesRef.current.recurring_tasks.set(rule.id, row);
           }
           setSyncStatus("synced");
           setSyncError(null);
         } catch (err) {
+          const formatted = formatSupabaseError(err, "Failed to sync recurring task.");
           console.error("[Stride Sync] Immediate recurring task sync failed:", err);
           setSyncStatus("error");
-          setSyncError(err instanceof Error ? err.message : "Failed to sync recurring task.");
+          setSyncError(formatted);
         }
       });
     },
@@ -2307,9 +2445,14 @@ export default function Home() {
   );
 
   useEffect(() => {
+    isCloudReadyRef.current = isCloudReady;
+  }, [isCloudReady]);
+
+  useEffect(() => {
     syncDailyTaskImmediateRef.current = syncDailyTaskImmediate;
+    syncDeleteTasksImmediateRef.current = syncDeleteTasksImmediate;
     syncRecurringImmediateRef.current = syncRecurringImmediate;
-  }, [syncDailyTaskImmediate, syncRecurringImmediate]);
+  }, [syncDailyTaskImmediate, syncDeleteTasksImmediate, syncRecurringImmediate]);
 
   useEffect(() => {
     if (!supabaseConfigured) {
@@ -2335,7 +2478,7 @@ export default function Home() {
         return;
       }
 
-      if (activeUserIdRef.current === user.id && isCloudReady) {
+      if (activeUserIdRef.current === user.id && isCloudReadyRef.current) {
         setAuthUser(user);
         setAuthLoading(false);
         return;
@@ -2402,16 +2545,61 @@ export default function Home() {
           }
         }
       } catch (err) {
+        const formatted = formatSupabaseError(err, "Failed to load cloud data.");
         console.error("[Stride Sync] Failed to hydrate cloud data:", err);
         if (!cancelled) {
           setSyncStatus("error");
-          setSyncError(err instanceof Error ? err.message : "Failed to load cloud data.");
+          setSyncError(formatted);
         }
       } finally {
         if (!cancelled) {
           setAuthLoading(false);
         }
       }
+    };
+
+    retryCloudSyncRef.current = () => {
+      supabase.auth.getUser().then(({ data }) => {
+        if (data.user && !isCloudReadyRef.current) {
+          hydrateForUser(data.user);
+        } else if (data.user && isCloudReadyRef.current && lastSyncedTablesRef.current) {
+          enqueueSync(async () => {
+            const prevTables = lastSyncedTablesRef.current;
+            if (!prevTables) return;
+            setSyncStatus("syncing");
+            try {
+              const startVersion = localMutationVersionRef.current;
+              const deletesSnapshot = new Set(explicitDeletedTaskIdsRef.current);
+              const { mergedSnapshot, syncedTables, didPullCloudChanges } =
+                await safeSyncSnapshotWithCloud(
+                  supabase,
+                  data.user!.id,
+                  prevTables,
+                  getLatestSnapshot(),
+                  deletesSnapshot
+                );
+              if (localMutationVersionRef.current === startVersion) {
+                for (const id of deletesSnapshot) {
+                  explicitDeletedTaskIdsRef.current.delete(id);
+                }
+                lastSyncedTablesRef.current = syncedTables;
+                if (didPullCloudChanges) {
+                  suppressNextAutoSyncRef.current = true;
+                  applyPlannerSnapshot(mergedSnapshot);
+                  persistSnapshotToLocalStorage(mergedSnapshot, data.user!.id);
+                }
+              }
+              setSyncStatus("synced");
+              setSyncError(null);
+            } catch (err) {
+              const formatted = formatSupabaseError(err, "Cloud sync retry failed.");
+              console.error("[Stride Sync] Retry sync failed:", err);
+              setSyncStatus("error");
+              setSyncError(formatted);
+            }
+          });
+        }
+      });
     };
 
     supabase.auth.getUser().then(({ data }) => {
@@ -2423,15 +2611,18 @@ export default function Home() {
       if (nextUser?.id !== activeUserIdRef.current) {
         hydrateForUser(nextUser);
       } else if (nextUser) {
-        setAuthUser(nextUser);
+        setAuthUser((prev) =>
+          prev && prev.id === nextUser.id && prev.email === nextUser.email ? prev : nextUser
+        );
       }
     });
 
     return () => {
       cancelled = true;
+      retryCloudSyncRef.current = null;
       authListener.subscription.unsubscribe();
     };
-  }, [supabaseConfigured, applyPlannerSnapshot, persistSnapshotToLocalStorage]);
+  }, [supabaseConfigured, applyPlannerSnapshot, persistSnapshotToLocalStorage, enqueueSync, getLatestSnapshot]);
 
   useEffect(() => {
     if (!supabaseConfigured || !isCloudReady || !authUser || !lastSyncedTablesRef.current) {
@@ -2447,51 +2638,36 @@ export default function Home() {
       clearTimeout(syncTimerRef.current);
     }
 
-    const currentSnapshot: PlannerSnapshot = {
-      categories,
-      tags,
-      taskBank,
-      deletedTasks,
-      dataStore,
-      recurringTasks,
-      mealBank,
-      groceryStore,
-      weeklyGoals,
-      weeklyGoalHits,
-      weeklyJournal,
-      monthlyMilestones,
-    };
-
     syncTimerRef.current = setTimeout(() => {
       enqueueSync(async () => {
         const prevTables = lastSyncedTablesRef.current;
         if (!prevTables) return;
 
-        setSyncStatus("syncing");
         try {
           const supabase = createClient();
+          const latestSnapshot = getLatestSnapshot();
           const deletesSnapshot = new Set(explicitDeletedTaskIdsRef.current);
-          const { mergedSnapshot, syncedTables, didPullCloudChanges } =
-            await safeSyncSnapshotWithCloud(
-              supabase,
-              authUser.id,
-              prevTables,
-              currentSnapshot,
-              deletesSnapshot
-            );
-          explicitDeletedTaskIdsRef.current.clear();
-          lastSyncedTablesRef.current = syncedTables;
-          if (didPullCloudChanges) {
-            suppressNextAutoSyncRef.current = true;
-            applyPlannerSnapshot(mergedSnapshot);
-            persistSnapshotToLocalStorage(mergedSnapshot, authUser.id);
+          const { nextTables, hadChanges } = await pushLocalSnapshotDiffs(
+            supabase,
+            authUser.id,
+            prevTables,
+            latestSnapshot,
+            deletesSnapshot
+          );
+          for (const id of deletesSnapshot) {
+            explicitDeletedTaskIdsRef.current.delete(id);
+          }
+          lastSyncedTablesRef.current = nextTables;
+          if (hadChanges) {
+            lastLocalSyncAtRef.current = Date.now();
           }
           setSyncStatus("synced");
           setSyncError(null);
         } catch (err) {
+          const formatted = formatSupabaseError(err, "Cloud sync failed.");
           console.error("[Stride Sync] Cloud sync failed:", err);
           setSyncStatus("error");
-          setSyncError(err instanceof Error ? err.message : "Cloud sync failed.");
+          setSyncError(formatted);
         }
       });
     }, 250);
@@ -2520,6 +2696,7 @@ export default function Home() {
     enqueueSync,
     applyPlannerSnapshot,
     persistSnapshotToLocalStorage,
+    getLatestSnapshot,
   ]);
 
   // Pull and safely merge cloud changes when returning to this tab/device
@@ -2529,51 +2706,46 @@ export default function Home() {
     const handleVisibilityOrFocus = () => {
       if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
       const now = Date.now();
-      if (now - lastFocusSyncAtRef.current < 5000) return;
+      if (now - lastLocalSyncAtRef.current < 10000) return;
+      if (now - lastFocusSyncAtRef.current < 15000) return;
       lastFocusSyncAtRef.current = now;
 
-      const prevTables = lastSyncedTablesRef.current;
-      if (!prevTables) return;
-
-      const currentSnapshot: PlannerSnapshot = {
-        categories,
-        tags,
-        taskBank: taskBankRef.current,
-        deletedTasks,
-        dataStore: dataStoreRef.current,
-        recurringTasks,
-        mealBank,
-        groceryStore,
-        weeklyGoals,
-        weeklyGoalHits,
-        weeklyJournal,
-        monthlyMilestones,
-      };
+      if (!lastSyncedTablesRef.current) return;
 
       enqueueSync(async () => {
         const latestPrev = lastSyncedTablesRef.current;
         if (!latestPrev) return;
         try {
           const supabase = createClient();
+          const startVersion = localMutationVersionRef.current;
+          const latestSnapshot = getLatestSnapshot();
+          const deletesSnapshot = new Set(explicitDeletedTaskIdsRef.current);
           const { mergedSnapshot, syncedTables, didPullCloudChanges } =
             await safeSyncSnapshotWithCloud(
               supabase,
               authUser.id,
               latestPrev,
-              currentSnapshot,
-              explicitDeletedTaskIdsRef.current
+              latestSnapshot,
+              deletesSnapshot
             );
-          explicitDeletedTaskIdsRef.current.clear();
-          lastSyncedTablesRef.current = syncedTables;
-          if (didPullCloudChanges) {
-            suppressNextAutoSyncRef.current = true;
-            applyPlannerSnapshot(mergedSnapshot);
-            persistSnapshotToLocalStorage(mergedSnapshot, authUser.id);
+          if (localMutationVersionRef.current === startVersion) {
+            for (const id of deletesSnapshot) {
+              explicitDeletedTaskIdsRef.current.delete(id);
+            }
+            lastSyncedTablesRef.current = syncedTables;
+            if (didPullCloudChanges) {
+              suppressNextAutoSyncRef.current = true;
+              applyPlannerSnapshot(mergedSnapshot);
+              persistSnapshotToLocalStorage(mergedSnapshot, authUser.id);
+            }
           }
           setSyncStatus("synced");
           setSyncError(null);
         } catch (err) {
+          const formatted = formatSupabaseError(err, "Focus sync failed.");
           console.error("[Stride Sync] Focus sync failed:", err);
+          setSyncStatus("error");
+          setSyncError(formatted);
         }
       });
     };
@@ -2588,19 +2760,10 @@ export default function Home() {
     supabaseConfigured,
     isCloudReady,
     authUser,
-    categories,
-    tags,
-    deletedTasks,
-    recurringTasks,
-    mealBank,
-    groceryStore,
-    weeklyGoals,
-    weeklyGoalHits,
-    weeklyJournal,
-    monthlyMilestones,
     enqueueSync,
     applyPlannerSnapshot,
     persistSnapshotToLocalStorage,
+    getLatestSnapshot,
   ]);
 
   const handleImportLocalData = async () => {
@@ -3165,22 +3328,23 @@ export default function Home() {
   const toggleDayTaskDone = (id: string, targetDate: string = dateKey) => {
     const recurRuleId = extractRecurringRuleId(id);
     if (recurRuleId) {
+      localMutationVersionRef.current += 1;
       toggleRecurringTaskCompletion(recurRuleId, targetDate);
       return;
     }
     const nowIso = new Date().toISOString();
-    const existingDay = dataStoreRef.current[targetDate] || getEmptyDay();
+    const curStore = dataStoreRef.current;
+    const existingDay = curStore[targetDate] || getEmptyDay();
     const task = existingDay.items.find(t => t.id === id);
     const willBecomeDone = task ? !task.is_done : false;
     const updatedItems = existingDay.items.map(t => t.id === id ? { ...t, is_done: !t.is_done } : t);
     const nextDay: DayTasks = { ...existingDay, items: updatedItems, updatedAt: nowIso };
+    const nextStore: TaskData = { ...curStore, [targetDate]: nextDay };
     const updatedTask = updatedItems.find(t => t.id === id);
 
-    setDataStore((prevStore) => {
-      const day = prevStore[targetDate] || getEmptyDay();
-      const newItems = day.items.map(t => t.id === id ? { ...t, is_done: !t.is_done } : t);
-      return { ...prevStore, [targetDate]: { ...day, items: newItems, updatedAt: nowIso } };
-    });
+    dataStoreRef.current = nextStore;
+    localMutationVersionRef.current += 1;
+    setDataStore(nextStore);
 
     if (updatedTask) {
       syncDailyTaskImmediateRef.current?.({
@@ -3190,7 +3354,7 @@ export default function Home() {
       });
     }
 
-    if (task && willBecomeDone && task.tag_id === goalsTagId) {
+    if (task && willBecomeDone && (task.is_goal || (goalsTagId && task.tag_id === goalsTagId))) {
       const currentWeekGoals = weeklyGoals[weekDateKeys[0]] || ["", "", ""];
       const matchIdx = currentWeekGoals.findIndex(g => g.trim().toLowerCase() === (task.title || task.text || task.name || task.label || "").trim().toLowerCase() && g.trim() !== "");
       if (matchIdx !== -1) {
@@ -3210,11 +3374,26 @@ export default function Home() {
 
   // Called by the daily PackageCheck button
   const smartArchiveFromDay = (task: TaskItem) => {
-    setDataStore((prevStore) => {
-      const day = prevStore[dateKey] || getEmptyDay();
-      return { ...prevStore, [dateKey]: { ...day, items: day.items.map(t => t.id === task.id ? { ...t, is_done: true } : t) } };
-    });
+    const nowIso = new Date().toISOString();
+    const curStore = dataStoreRef.current;
+    const day = curStore[dateKey] || getEmptyDay();
+    const nextItems = day.items.map(t => t.id === task.id ? { ...t, is_done: true } : t);
+    const nextDay: DayTasks = { ...day, items: nextItems, updatedAt: nowIso };
+    const nextStore: TaskData = { ...curStore, [dateKey]: nextDay };
+    const updatedTask = nextItems.find(t => t.id === task.id);
+
+    dataStoreRef.current = nextStore;
+    localMutationVersionRef.current += 1;
+    setDataStore(nextStore);
     setArchiveConfirmId(task.id);
+
+    if (updatedTask) {
+      syncDailyTaskImmediateRef.current?.({
+        dateKey,
+        day: nextDay,
+        scheduledTasks: [{ dateKey, item: updatedTask }],
+      });
+    }
   };
 
   const confirmArchive = (task: TaskItem) => {
@@ -3232,31 +3411,34 @@ export default function Home() {
   const toggleDayTaskPriority = (id: string) => {
     const recurRuleId = extractRecurringRuleId(id);
     if (recurRuleId) {
+      localMutationVersionRef.current += 1;
       setRecurringTasks(prev =>
         prev.map(rule => {
           if (rule.id !== recurRuleId) return rule;
           const nextPriority = !(rule.isPriority ?? rule.isStarred ?? rule.is_priority);
-          return {
+          const updated = {
             ...rule,
             isPriority: nextPriority,
             isStarred: nextPriority,
             is_priority: nextPriority,
           };
+          syncRecurringImmediateRef.current?.(updated);
+          return updated;
         })
       );
       return;
     }
     const nowIso = new Date().toISOString();
-    const curDay = dataStoreRef.current[dateKey] || getEmptyDay();
+    const curStore = dataStoreRef.current;
+    const curDay = curStore[dateKey] || getEmptyDay();
     const nextItems = curDay.items.map(t => t.id === id ? { ...t, is_priority: !t.is_priority } : t);
     const nextDay: DayTasks = { ...curDay, items: nextItems, updatedAt: nowIso };
+    const nextStore: TaskData = { ...curStore, [dateKey]: nextDay };
     const updatedTask = nextItems.find(t => t.id === id);
 
-    setDataStore((prevStore) => {
-      const existingDay = prevStore[dateKey] || getEmptyDay();
-      const newItems = existingDay.items.map(t => t.id === id ? { ...t, is_priority: !t.is_priority } : t);
-      return { ...prevStore, [dateKey]: { ...existingDay, items: newItems, updatedAt: nowIso } };
-    });
+    dataStoreRef.current = nextStore;
+    localMutationVersionRef.current += 1;
+    setDataStore(nextStore);
 
     if (updatedTask) {
       syncDailyTaskImmediateRef.current?.({
@@ -3280,74 +3462,95 @@ export default function Home() {
     }
     explicitDeletedTaskIdsRef.current.add(id);
     const nowIso = new Date().toISOString();
-    setDataStore((prevStore) => {
-      const existingDay = prevStore[targetDate] || getEmptyDay();
-      const newItems = existingDay.items.filter(t => t.id !== id);
-      return { ...prevStore, [targetDate]: { ...existingDay, items: newItems, updatedAt: nowIso } };
-    });
+    const curStore = dataStoreRef.current;
+    const existingDay = curStore[targetDate] || getEmptyDay();
+    const newItems = existingDay.items.filter(t => t.id !== id);
+    const nextDay: DayTasks = { ...existingDay, items: newItems, updatedAt: nowIso };
+    const nextStore: TaskData = { ...curStore, [targetDate]: nextDay };
+
+    dataStoreRef.current = nextStore;
+    localMutationVersionRef.current += 1;
+    setDataStore(nextStore);
+    syncDeleteTasksImmediateRef.current?.([id], targetDate, nextDay);
   };
 
   const toggleDayWater = (index: number) => {
     const nowIso = new Date().toISOString();
-    setDataStore((prevStore) => {
-      const existingDay = getDayData(dateKey);
-      const newWater = existingDay.water === index + 1 ? index : index + 1;
+    const curStore = dataStoreRef.current;
+    const existingDay = curStore[dateKey] || getEmptyDay();
+    const newWater = existingDay.water === index + 1 ? index : index + 1;
 
-      // Trigger celebration only when hitting exactly 8
-      if (newWater === 8) {
-        // Play a soft water drop sound via Web Audio API
-        try {
-          const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
-          const playDrop = (time: number, freq: number, gain: number) => {
-            const osc = ctx.createOscillator();
-            const gainNode = ctx.createGain();
-            osc.connect(gainNode);
-            gainNode.connect(ctx.destination);
-            osc.type = "sine";
-            osc.frequency.setValueAtTime(freq, time);
-            osc.frequency.exponentialRampToValueAtTime(freq * 0.4, time + 0.3);
-            gainNode.gain.setValueAtTime(0, time);
-            gainNode.gain.linearRampToValueAtTime(gain, time + 0.01);
-            gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.35);
-            osc.start(time);
-            osc.stop(time + 0.35);
-          };
-          const now = ctx.currentTime;
-          playDrop(now,        880, 0.08);
-          playDrop(now + 0.1,  1100, 0.06);
-          playDrop(now + 0.18, 1320, 0.05);
-        } catch {}
+    if (newWater === 8) {
+      try {
+        const ctx = new (window.AudioContext || (window as any).webkitAudioContext)();
+        const playDrop = (time: number, freq: number, gain: number) => {
+          const osc = ctx.createOscillator();
+          const gainNode = ctx.createGain();
+          osc.connect(gainNode);
+          gainNode.connect(ctx.destination);
+          osc.type = "sine";
+          osc.frequency.setValueAtTime(freq, time);
+          osc.frequency.exponentialRampToValueAtTime(freq * 0.4, time + 0.3);
+          gainNode.gain.setValueAtTime(0, time);
+          gainNode.gain.linearRampToValueAtTime(gain, time + 0.01);
+          gainNode.gain.exponentialRampToValueAtTime(0.001, time + 0.35);
+          osc.start(time);
+          osc.stop(time + 0.35);
+        };
+        const now = ctx.currentTime;
+        playDrop(now,        880, 0.08);
+        playDrop(now + 0.1,  1100, 0.06);
+        playDrop(now + 0.18, 1320, 0.05);
+      } catch {}
 
-        setWaterJustCompleted(true);
-        setTimeout(() => setWaterJustCompleted(false), 2000);
-      }
+      setWaterJustCompleted(true);
+      setTimeout(() => setWaterJustCompleted(false), 2000);
+    }
 
-      return { ...prevStore, [dateKey]: { ...existingDay, water: newWater, updatedAt: nowIso } };
-    });
+    const nextDay: DayTasks = { ...existingDay, water: newWater, updatedAt: nowIso };
+    const nextStore: TaskData = { ...curStore, [dateKey]: nextDay };
+    dataStoreRef.current = nextStore;
+    localMutationVersionRef.current += 1;
+    setDataStore(nextStore);
   };
 
   const setDaySteps = (steps: string) => {
     const nowIso = new Date().toISOString();
-    setDataStore((prevStore) => {
-      const existingDay = getDayData(dateKey);
-      return { ...prevStore, [dateKey]: { ...existingDay, steps, updatedAt: nowIso } };
-    });
+    const curStore = dataStoreRef.current;
+    const existingDay = curStore[dateKey] || getEmptyDay();
+    const nextStore: TaskData = {
+      ...curStore,
+      [dateKey]: { ...existingDay, steps, updatedAt: nowIso },
+    };
+    dataStoreRef.current = nextStore;
+    localMutationVersionRef.current += 1;
+    setDataStore(nextStore);
   };
 
   const setDayStepGoal = (step_goal: string) => {
     const nowIso = new Date().toISOString();
-    setDataStore((prevStore) => {
-      const existingDay = getDayData(dateKey);
-      return { ...prevStore, [dateKey]: { ...existingDay, step_goal, updatedAt: nowIso } };
-    });
+    const curStore = dataStoreRef.current;
+    const existingDay = curStore[dateKey] || getEmptyDay();
+    const nextStore: TaskData = {
+      ...curStore,
+      [dateKey]: { ...existingDay, step_goal, updatedAt: nowIso },
+    };
+    dataStoreRef.current = nextStore;
+    localMutationVersionRef.current += 1;
+    setDataStore(nextStore);
   };
 
   const setDayNotes = (notes: string) => {
     const nowIso = new Date().toISOString();
-    setDataStore((prevStore) => {
-      const existingDay = getDayData(dateKey);
-      return { ...prevStore, [dateKey]: { ...existingDay, notes, updatedAt: nowIso } };
-    });
+    const curStore = dataStoreRef.current;
+    const existingDay = curStore[dateKey] || getEmptyDay();
+    const nextStore: TaskData = {
+      ...curStore,
+      [dateKey]: { ...existingDay, notes, updatedAt: nowIso },
+    };
+    dataStoreRef.current = nextStore;
+    localMutationVersionRef.current += 1;
+    setDataStore(nextStore);
   };
 
   // ─── UPGRADED handleNotesKeyDown ────────────────────────────────────────────
@@ -3605,8 +3808,22 @@ export default function Home() {
       syncRecurringImmediateRef.current?.(newRecurring);
     } else {
       const targetDateKey = newTaskDate || dateKey;
-      const newMasterTask: MasterTask = { id: newMasterId, text: newTaskText.trim(), is_priority: newTaskPriority, is_goal: newTaskIsGoal, tag_id: finalTagId || undefined, due_date: targetDateKey, time: newTaskTime, notes: newTaskNotes, reminderTime: newTaskReminderTime || undefined, isReminderActive: newTaskReminderActive };
-      setTaskBank((prev) => [...prev, newMasterTask]);
+      const newMasterTask: MasterTask = {
+        id: newMasterId,
+        text: newTaskText.trim(),
+        is_priority: newTaskPriority,
+        is_goal: Boolean(newTaskIsGoal || (goalsTagId && finalTagId === goalsTagId)),
+        tag_id: finalTagId || undefined,
+        due_date: targetDateKey,
+        time: newTaskTime,
+        notes: newTaskNotes,
+        reminderTime: newTaskReminderTime || undefined,
+        isReminderActive: newTaskReminderActive,
+      };
+      const nextBank = [...taskBankRef.current, newMasterTask];
+      taskBankRef.current = nextBank;
+      localMutationVersionRef.current += 1;
+      setTaskBank(nextBank);
       scheduleTaskToDay(newMasterTask, targetDateKey, { upsertMaster: newMasterTask, extraTag: createdTag });
     }
     setIsModalOpen(false);
@@ -3635,26 +3852,24 @@ export default function Home() {
       id: newDayId,
       master_id: masterTask.id,
       is_done: false,
+      is_goal: Boolean(masterTask.is_goal || (goalsTagId && masterTask.tag_id === goalsTagId)),
       due_date: targetDateKey,
     };
-    const existingDaySnapshot = dataStoreRef.current[targetDateKey] || getEmptyDay();
+    const curStore = dataStoreRef.current;
+    const existingDaySnapshot = curStore[targetDateKey] || getEmptyDay();
     const nextDaySnapshot: DayTasks = {
       ...existingDaySnapshot,
       items: [...existingDaySnapshot.items, newScheduledTask],
       updatedAt: nowIso,
     };
+    const nextStore: TaskData = {
+      ...curStore,
+      [targetDateKey]: nextDaySnapshot,
+    };
 
-    setDataStore((prevStore) => {
-      const existingDay = prevStore[targetDateKey] || getEmptyDay();
-      return {
-        ...prevStore,
-        [targetDateKey]: {
-          ...existingDay,
-          items: [...existingDay.items, newScheduledTask],
-          updatedAt: nowIso,
-        },
-      };
-    });
+    dataStoreRef.current = nextStore;
+    localMutationVersionRef.current += 1;
+    setDataStore(nextStore);
 
     syncDailyTaskImmediateRef.current?.({
       dateKey: targetDateKey,
@@ -3712,7 +3927,10 @@ export default function Home() {
       tag_id: goalsTagId,
       due_date: dateKey,
     };
-    setTaskBank((prev) => [...prev, newMasterTask]);
+    const nextBank = [...taskBankRef.current, newMasterTask];
+    taskBankRef.current = nextBank;
+    localMutationVersionRef.current += 1;
+    setTaskBank(nextBank);
     scheduleTaskToDay(newMasterTask, dateKey, { upsertMaster: newMasterTask });
   };
 
@@ -3882,6 +4100,7 @@ export default function Home() {
       id: newMasterId,
       text: inlineText.trim(),
       is_priority: inlinePriority,
+      is_goal: Boolean(goalsTagId && finalTagId === goalsTagId),
       tag_id: finalTagId || undefined,
       due_date: targetKey,
       time: inlineTime,
@@ -3890,7 +4109,10 @@ export default function Home() {
       isReminderActive: inlineReminderActive,
     };
 
-    setTaskBank((prev) => [...prev, newMasterTask]);
+    const nextBank = [...taskBankRef.current, newMasterTask];
+    taskBankRef.current = nextBank;
+    localMutationVersionRef.current += 1;
+    setTaskBank(nextBank);
     scheduleTaskToDay(newMasterTask, targetKey, { upsertMaster: newMasterTask, extraTag: createdTag });
 
     setActiveInlineCol(null);
@@ -3910,9 +4132,10 @@ export default function Home() {
     return getTasksForDate(dateKey);
   }, [getTasksForDate, dateKey]);
 
-  const goalsArray = computedDailyItems.filter(t => goalsTagId && t.tag_id === goalsTagId);
-  const prioritiesArray = computedDailyItems.filter(t => t.is_priority && (!goalsTagId || t.tag_id !== goalsTagId));
-  const tasksArray = computedDailyItems.filter(t => !t.is_priority && (!goalsTagId || t.tag_id !== goalsTagId));
+  const isGoalDailyItem = (t: TaskItem) => Boolean(t.is_goal || (goalsTagId && t.tag_id === goalsTagId));
+  const goalsArray = computedDailyItems.filter(isGoalDailyItem);
+  const prioritiesArray = computedDailyItems.filter(t => t.is_priority && !isGoalDailyItem(t));
+  const tasksArray = computedDailyItems.filter(t => !t.is_priority && !isGoalDailyItem(t));
   const getMealText = (type: MealType) => dayData.meals.find(m => m.type === type)?.text || "";
 
   const explicitPriorities: (TaskItem | null)[] = Array.from({ length: 5 }, () => null);
@@ -4355,16 +4578,24 @@ export default function Home() {
                        key={task.id} 
                        onDoubleClick={() => {
                          if (isBuffer) {
-                           setDataStore(prev => {
-                             const sourceDay = prev["BUFFER"] || getEmptyDay();
-                             const targetDay = prev[dateKey] || getEmptyDay();
-                             const taskToMove = sourceDay.items.find(t => t.id === task.id);
-                             if (!taskToMove) return prev;
-                             return {
-                               ...prev,
-                               ["BUFFER"]: { ...sourceDay, items: sourceDay.items.filter(t => t.id !== task.id) },
-                               [dateKey]: { ...targetDay, items: [...targetDay.items, { ...taskToMove, due_date: dateKey }] }
-                             };
+                           const nowIso = new Date().toISOString();
+                           const curStore = dataStoreRef.current;
+                           const sourceDay = curStore["BUFFER"] || getEmptyDay();
+                           const targetDay = curStore[dateKey] || getEmptyDay();
+                           const taskToMove = sourceDay.items.find(t => t.id === task.id);
+                           if (!taskToMove) return;
+                           const movedTask: TaskItem = { ...taskToMove, due_date: dateKey };
+                           const nextSourceDay: DayTasks = { ...sourceDay, items: sourceDay.items.filter(t => t.id !== task.id), updatedAt: nowIso };
+                           const nextTargetDay: DayTasks = { ...targetDay, items: [...targetDay.items, movedTask], updatedAt: nowIso };
+                           const nextStore: TaskData = { ...curStore, ["BUFFER"]: nextSourceDay, [dateKey]: nextTargetDay };
+                           dataStoreRef.current = nextStore;
+                           localMutationVersionRef.current += 1;
+                           setDataStore(nextStore);
+                           syncDailyTaskImmediateRef.current?.({
+                             dateKey,
+                             day: nextTargetDay,
+                             scheduledTasks: [{ dateKey, item: movedTask }],
+                             extraDayLogs: [{ dateKey: "BUFFER", day: nextSourceDay }],
                            });
                          }
                        }}
@@ -4378,13 +4609,10 @@ export default function Home() {
                             <input type="checkbox" checked={task.is_done} onChange={() => {
                               const recurRuleId = extractRecurringRuleId(task);
                               if (recurRuleId) {
+                                localMutationVersionRef.current += 1;
                                 toggleRecurringTaskCompletion(recurRuleId, colKey);
                               } else {
-                                setDataStore(prev => {
-                                   const d = prev[colKey] || getEmptyDay();
-                                   const newI = d.items.map(t => t.id === task.id ? {...t, is_done: !t.is_done} : t);
-                                   return {...prev, [colKey]: {...d, items: newI}};
-                                });
+                                toggleDayTaskDone(task.id, colKey);
                               }
                             }} className="peer appearance-none w-4 h-4 border-2 border-brand-navy/30 rounded-sm checked:bg-brand-navy checked:border-brand-navy transition-all cursor-pointer" />
                             <svg className="absolute w-3 h-3 text-white opacity-0 peer-checked:opacity-100 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
@@ -4417,10 +4645,7 @@ export default function Home() {
                         <div className="opacity-0 group-hover:opacity-100 transition-opacity absolute right-4 top-1/2 -translate-y-1/2 flex items-center gap-1 bg-white/90 dark:bg-zinc-900/90 pl-2 backdrop-blur-sm rounded-l-md">
                            <button onClick={() => {
                               if (isBuffer) {
-                                setDataStore(prev => {
-                                  const sb = prev["BUFFER"] || getEmptyDay();
-                                  return {...prev, "BUFFER": {...sb, items: sb.items.filter(t => t.id !== task.id)}};
-                                });
+                                removeDayTask(task.id, task.master_id, "BUFFER", task);
                               } else {
                                 removeDayTask(task.id, task.master_id, colKey, task);
                               }
@@ -4607,16 +4832,24 @@ export default function Home() {
                                   <div className="opacity-0 group-hover:opacity-100 transition-opacity absolute right-2 top-1/2 -translate-y-1/2 flex items-center gap-1 bg-zinc-100 dark:bg-zinc-800 pl-2 backdrop-blur-md rounded-l-md shadow-sm">
                                     <button onClick={(e) => {
                                       e.stopPropagation();
-                                      setDataStore(prev => {
-                                        const mb = prev[monthBufferKey] || getEmptyDay();
-                                        const wb = prev["BUFFER"] || getEmptyDay();
-                                        const taskToMove = mb.items.find((t: TaskItem) => t.id === task.id);
-                                        if (!taskToMove) return prev;
-                                        return {
-                                          ...prev,
-                                          [monthBufferKey]: { ...mb, items: mb.items.filter((t: TaskItem) => t.id !== task.id) },
-                                          ["BUFFER"]: { ...wb, items: [...wb.items, { ...taskToMove, due_date: "BUFFER" }] }
-                                        };
+                                      const nowIso = new Date().toISOString();
+                                      const curStore = dataStoreRef.current;
+                                      const mb = curStore[monthBufferKey] || getEmptyDay();
+                                      const wb = curStore["BUFFER"] || getEmptyDay();
+                                      const taskToMove = mb.items.find((t: TaskItem) => t.id === task.id);
+                                      if (!taskToMove) return;
+                                      const promotedTask: TaskItem = { ...taskToMove, due_date: "BUFFER" };
+                                      const nextMb: DayTasks = { ...mb, items: mb.items.filter((t: TaskItem) => t.id !== task.id), updatedAt: nowIso };
+                                      const nextWb: DayTasks = { ...wb, items: [...wb.items, promotedTask], updatedAt: nowIso };
+                                      const nextStore: TaskData = { ...curStore, [monthBufferKey]: nextMb, ["BUFFER"]: nextWb };
+                                      dataStoreRef.current = nextStore;
+                                      localMutationVersionRef.current += 1;
+                                      setDataStore(nextStore);
+                                      syncDailyTaskImmediateRef.current?.({
+                                        dateKey: "BUFFER",
+                                        day: nextWb,
+                                        scheduledTasks: [{ dateKey: "BUFFER", item: promotedTask }],
+                                        extraDayLogs: [{ dateKey: monthBufferKey, day: nextMb }],
                                       });
                                     }} className="flex items-center gap-1 p-1.5 hover:bg-brand-sage/20 hover:text-brand-navy dark:hover:text-brand-sage rounded-md transition-colors text-zinc-500" title="Promote to Weekly Buffer">
                                       <ArrowRightToLine className="w-3 h-3 -rotate-90" />
@@ -6486,6 +6719,41 @@ export default function Home() {
         <Plus className="w-6 h-6 group-hover:rotate-90 transition-transform duration-300" />
       </button>
 
+      {/* Cloud Sync Error Alert Banner (never silent) */}
+      {syncStatus === "error" && syncError && (
+        <div
+          role="alert"
+          className="fixed bottom-4 left-4 right-24 sm:left-auto sm:right-24 sm:max-w-lg z-[260] bg-red-600 text-white px-4 py-3 rounded-2xl shadow-2xl border border-red-400/50 flex items-start gap-3 animate-in fade-in slide-in-from-bottom-2 duration-200"
+        >
+          <AlertCircle className="w-5 h-5 shrink-0 mt-0.5 text-red-100" />
+          <div className="flex-1 min-w-0 text-xs">
+            <div className="font-bold uppercase tracking-wider text-red-100">
+              Supabase Sync Error
+            </div>
+            <p className="mt-0.5 break-words font-medium leading-snug">{syncError}</p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => retryCloudSyncRef.current?.()}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-white/15 hover:bg-white/25 text-white font-bold text-[11px] transition-colors cursor-pointer"
+              title="Retry syncing with Supabase"
+            >
+              <RefreshCw className="w-3 h-3" />
+              Retry
+            </button>
+            <button
+              type="button"
+              onClick={() => setSyncError(null)}
+              className="p-1 rounded-lg hover:bg-white/15 text-red-100 transition-colors cursor-pointer"
+              title="Dismiss error"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Main App */}
       <main className="flex w-full max-w-5xl flex-col bg-white shadow-2xl dark:bg-zinc-950 border border-zinc-200 dark:border-zinc-800 rounded-xl relative z-10 transition-transform duration-300 my-auto">
 
@@ -7608,11 +7876,7 @@ export default function Home() {
                              >
                                <div className="relative flex items-center justify-center mt-0.5 shrink-0">
                                  <input type="checkbox" checked={task.is_done} onChange={() => {
-                                   setDataStore(prev => {
-                                      const d = prev[mBufferKey] || getEmptyDay();
-                                      const newI = d.items.map((t: TaskItem) => t.id === task.id ? {...t, is_done: !t.is_done} : t);
-                                      return {...prev, [mBufferKey]: {...d, items: newI}};
-                                   });
+                                   toggleDayTaskDone(task.id, mBufferKey);
                                  }} className="peer appearance-none w-4 h-4 border-2 border-brand-navy/30 rounded-sm checked:bg-brand-navy checked:border-brand-navy transition-all cursor-pointer" />
                                  <svg className="absolute w-3 h-3 text-white opacity-0 peer-checked:opacity-100 pointer-events-none" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={3}><path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" /></svg>
                                </div>
@@ -7628,10 +7892,7 @@ export default function Home() {
                                </div>
                                <div className="opacity-0 group-hover:opacity-100 transition-opacity absolute right-4 top-1/2 -translate-y-1/2 flex items-center gap-1 bg-white/90 dark:bg-zinc-900/90 pl-2 backdrop-blur-sm rounded-l-md">
                                   <button onClick={() => {
-                                      setDataStore(prev => {
-                                        const sb = prev[mBufferKey] || getEmptyDay();
-                                        return {...prev, [mBufferKey]: {...sb, items: sb.items.filter((t: TaskItem) => t.id !== task.id)}};
-                                      });
+                                      removeDayTask(task.id, task.master_id, mBufferKey, task);
                                   }} className="p-1.5 hover:bg-red-50 dark:hover:bg-red-950/30 hover:text-red-500 rounded-md transition-colors text-zinc-400"><Trash2 className="w-4 h-4" /></button>
                                </div>
                              </div>

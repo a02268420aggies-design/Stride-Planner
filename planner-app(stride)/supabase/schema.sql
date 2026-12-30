@@ -399,3 +399,12 @@ CREATE POLICY "monthly_milestones_update_own" ON public.monthly_milestones
 DROP POLICY IF EXISTS "monthly_milestones_delete_own" ON public.monthly_milestones;
 CREATE POLICY "monthly_milestones_delete_own" ON public.monthly_milestones
   FOR DELETE USING (auth.uid() = user_id);
+
+-- -----------------------------------------------------------------------------
+-- 12. Schema & Table Privileges (required for PostgREST / Supabase API roles)
+-- -----------------------------------------------------------------------------
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO authenticated, service_role;
+GRANT SELECT ON ALL TABLES IN SCHEMA public TO anon;
+ALTER DEFAULT PRIVILEGES IN SCHEMA public
+  GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO authenticated, service_role;

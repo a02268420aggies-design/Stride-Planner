@@ -503,6 +503,7 @@ export function tablesToSnapshot(tables: SerializedTables): PlannerSnapshot {
         master_id: row.master_id || row.id,
         text: row.text,
         is_done: Boolean(row.completed),
+        isStarred: Boolean(row.is_starred),
         is_priority: Boolean(row.is_priority),
         is_goal: Boolean(row.is_goal),
         priority_rank: row.priority_rank ?? undefined,
@@ -678,6 +679,86 @@ export async function regenerateUserApiKey(
   return data.api_key as string;
 }
 
+const SUPABASE_PAGE_SIZE = 1000;
+const UPSERT_CHUNK_SIZE = 500;
+const DELETE_CHUNK_SIZE = 200;
+
+export type PaginatedQueryResult<T> = {
+  data: T[] | null;
+  error: unknown;
+  count?: number | null;
+};
+
+/**
+ * Fetches all rows from a PostgREST query by paging through `.range(from, to)`
+ * until every matching row has been retrieved (avoiding the 1,000-row cap).
+ */
+export async function fetchAllPaginatedRows<T>(
+  buildPageQuery: (
+    from: number,
+    to: number,
+    includeCount: boolean
+  ) => PromiseLike<PaginatedQueryResult<T>>,
+  pageSize = SUPABASE_PAGE_SIZE
+): Promise<T[]> {
+  const allRows: T[] = [];
+  let from = 0;
+  let totalCount: number | null = null;
+
+  while (true) {
+    const to = from + pageSize - 1;
+    const { data, error, count } = await buildPageQuery(from, to, from === 0);
+    if (error) {
+      throw error;
+    }
+
+    const batch = data ?? [];
+    allRows.push(...batch);
+
+    if (typeof count === "number") {
+      totalCount = count;
+    }
+
+    if (batch.length === 0) {
+      break;
+    }
+    if (totalCount !== null) {
+      if (allRows.length >= totalCount) {
+        break;
+      }
+    } else if (batch.length < pageSize) {
+      break;
+    }
+
+    from += batch.length;
+  }
+
+  return allRows;
+}
+
+type TableOrderSpec = {
+  column: string;
+  ascending: boolean;
+};
+
+async function fetchUserTableRows<T>(
+  supabase: SupabaseClient,
+  table: string,
+  userId: string,
+  orders: TableOrderSpec[]
+): Promise<T[]> {
+  return fetchAllPaginatedRows<T>((from, to, includeCount) => {
+    let query = supabase
+      .from(table)
+      .select("*", includeCount ? { count: "exact" } : undefined)
+      .eq("user_id", userId);
+    for (const ord of orders) {
+      query = query.order(ord.column, { ascending: ord.ascending });
+    }
+    return query.range(from, to);
+  });
+}
+
 export async function fetchAllPlannerData(
   supabase: SupabaseClient,
   userId: string,
@@ -690,63 +771,54 @@ export async function fetchAllPlannerData(
 }> {
   const [
     apiKey,
-    categoriesRes,
-    tagsRes,
-    tasksRes,
-    recurringRes,
-    dayLogsRes,
-    mealBankRes,
-    groceryRes,
-    weeklyGoalsRes,
-    weeklyJournalRes,
-    monthlyMilestonesRes,
+    rawCategories,
+    rawTags,
+    rawTasks,
+    rawRecurring,
+    rawDayLogs,
+    rawMealBank,
+    rawGrocery,
+    rawWeeklyGoals,
+    rawWeeklyJournal,
+    rawMilestones,
   ] = await Promise.all([
     ensureUserProfile(supabase, userId, email),
-    supabase.from("categories").select("*").eq("user_id", userId),
-    supabase.from("tags").select("*").eq("user_id", userId),
-    supabase.from("tasks").select("*").eq("user_id", userId),
-    supabase.from("recurring_tasks").select("*").eq("user_id", userId),
-    supabase.from("day_logs").select("*").eq("user_id", userId),
-    supabase.from("meal_bank").select("*").eq("user_id", userId),
-    supabase.from("grocery_store").select("*").eq("user_id", userId),
-    supabase.from("weekly_goals").select("*").eq("user_id", userId),
-    supabase.from("weekly_journal").select("*").eq("user_id", userId),
-    supabase.from("monthly_milestones").select("*").eq("user_id", userId),
+    fetchUserTableRows<{ id: string; name: string }>(supabase, "categories", userId, [
+      { column: "id", ascending: true },
+    ]),
+    fetchUserTableRows<{
+      id: string;
+      name: string;
+      color: string;
+      category_id: string | null;
+    }>(supabase, "tags", userId, [{ column: "id", ascending: true }]),
+    fetchUserTableRows<TaskRow>(supabase, "tasks", userId, [
+      { column: "created_at", ascending: false },
+      { column: "id", ascending: true },
+    ]),
+    fetchUserTableRows<RecurringRow>(supabase, "recurring_tasks", userId, [
+      { column: "created_at", ascending: false },
+      { column: "id", ascending: true },
+    ]),
+    fetchUserTableRows<DayLogRow>(supabase, "day_logs", userId, [
+      { column: "date", ascending: false },
+    ]),
+    fetchUserTableRows<MealBankRow>(supabase, "meal_bank", userId, [
+      { column: "id", ascending: true },
+    ]),
+    fetchUserTableRows<GroceryRow>(supabase, "grocery_store", userId, [
+      { column: "week_key", ascending: false },
+    ]),
+    fetchUserTableRows<WeeklyGoalRow>(supabase, "weekly_goals", userId, [
+      { column: "week_key", ascending: false },
+    ]),
+    fetchUserTableRows<WeeklyJournalRow>(supabase, "weekly_journal", userId, [
+      { column: "week_key", ascending: false },
+    ]),
+    fetchUserTableRows<MonthlyMilestoneRow>(supabase, "monthly_milestones", userId, [
+      { column: "month_key", ascending: false },
+    ]),
   ]);
-
-  const errors = [
-    categoriesRes.error,
-    tagsRes.error,
-    tasksRes.error,
-    recurringRes.error,
-    dayLogsRes.error,
-    mealBankRes.error,
-    groceryRes.error,
-    weeklyGoalsRes.error,
-    weeklyJournalRes.error,
-    monthlyMilestonesRes.error,
-  ].filter(Boolean);
-
-  if (errors.length > 0) {
-    console.error("[Stride Sync] fetchAllPlannerData error:", errors[0]);
-    throw errors[0]!;
-  }
-
-  const rawCategories = (categoriesRes.data || []) as Array<{ id: string; name: string }>;
-  const rawTags = (tagsRes.data || []) as Array<{
-    id: string;
-    name: string;
-    color: string;
-    category_id: string | null;
-  }>;
-  const rawTasks = (tasksRes.data || []) as TaskRow[];
-  const rawRecurring = (recurringRes.data || []) as RecurringRow[];
-  const rawDayLogs = (dayLogsRes.data || []) as DayLogRow[];
-  const rawMealBank = (mealBankRes.data || []) as MealBankRow[];
-  const rawGrocery = (groceryRes.data || []) as GroceryRow[];
-  const rawWeeklyGoals = (weeklyGoalsRes.data || []) as WeeklyGoalRow[];
-  const rawWeeklyJournal = (weeklyJournalRes.data || []) as WeeklyJournalRow[];
-  const rawMilestones = (monthlyMilestonesRes.data || []) as MonthlyMilestoneRow[];
 
   const hasCustomCategories = rawCategories.some(
     (c) => !DEFAULT_CATEGORIES.some((dc) => dc.id === c.id && dc.name === c.name)
@@ -1229,6 +1301,55 @@ function getRowTimestampMs(row: Record<string, unknown> | undefined): number {
   return Date.parse(raw);
 }
 
+async function applyTableMutations(
+  supabase: SupabaseClient,
+  table: string,
+  keyCol: string,
+  userId: string,
+  conflictTarget: string,
+  upserts: Record<string, unknown>[],
+  deletes: string[],
+  withUpdatedAt = false
+): Promise<boolean> {
+  if (upserts.length === 0 && deletes.length === 0) {
+    return false;
+  }
+
+  if (upserts.length > 0) {
+    const nowIso = new Date().toISOString();
+    const payload = withUpdatedAt
+      ? upserts.map((r) => ({ ...r, updated_at: r.updated_at || nowIso }))
+      : upserts;
+    for (let i = 0; i < payload.length; i += UPSERT_CHUNK_SIZE) {
+      const chunk = payload.slice(i, i + UPSERT_CHUNK_SIZE);
+      const { error } = await supabase
+        .from(table)
+        .upsert(chunk, { onConflict: conflictTarget });
+      if (error) {
+        console.error(`[Stride Sync] Upsert error on ${table}:`, error);
+        throw error;
+      }
+    }
+  }
+
+  if (deletes.length > 0) {
+    for (let i = 0; i < deletes.length; i += DELETE_CHUNK_SIZE) {
+      const chunk = deletes.slice(i, i + DELETE_CHUNK_SIZE);
+      const { error } = await supabase
+        .from(table)
+        .delete()
+        .eq("user_id", userId)
+        .in(keyCol, chunk);
+      if (error) {
+        console.error(`[Stride Sync] Delete error on ${table}:`, error);
+        throw error;
+      }
+    }
+  }
+
+  return true;
+}
+
 async function syncSingleKeyTable(
   supabase: SupabaseClient,
   table: string,
@@ -1236,8 +1357,10 @@ async function syncSingleKeyTable(
   userId: string,
   prevMap: Map<string, Record<string, unknown>>,
   nextMap: Map<string, Record<string, unknown>>,
-  conflictTarget: string
-) {
+  conflictTarget: string,
+  withUpdatedAt = false,
+  skipDeletes = false
+): Promise<boolean> {
   const upserts: Record<string, unknown>[] = [];
   for (const [key, row] of nextMap.entries()) {
     const prev = prevMap.get(key);
@@ -1247,53 +1370,112 @@ async function syncSingleKeyTable(
   }
 
   const deletes: string[] = [];
-  for (const key of prevMap.keys()) {
-    if (!nextMap.has(key)) {
-      deletes.push(key);
+  if (!skipDeletes) {
+    for (const key of prevMap.keys()) {
+      if (!nextMap.has(key)) {
+        deletes.push(key);
+      }
     }
   }
 
-  if (upserts.length > 0) {
-    const { error } = await supabase
-      .from(table)
-      .upsert(upserts, { onConflict: conflictTarget });
-    if (error) {
-      console.error(`[Stride Sync] Upsert error on ${table}:`, error);
-      throw error;
-    }
-  }
-
-  if (deletes.length > 0) {
-    const { error } = await supabase
-      .from(table)
-      .delete()
-      .eq("user_id", userId)
-      .in(keyCol, deletes);
-    if (error) {
-      console.error(`[Stride Sync] Delete error on ${table}:`, error);
-      throw error;
-    }
-  }
+  return applyTableMutations(
+    supabase,
+    table,
+    keyCol,
+    userId,
+    conflictTarget,
+    upserts,
+    deletes,
+    withUpdatedAt
+  );
 }
 
 export async function syncTableDiffs(
   supabase: SupabaseClient,
   userId: string,
   prevTables: SerializedTables,
-  nextTables: SerializedTables
-): Promise<void> {
-  await Promise.all([
+  nextTables: SerializedTables,
+  explicitDeletedTaskIds?: Set<string>
+): Promise<boolean> {
+  const localHasNoTasksOrLogs =
+    nextTables.tasks.size === 0 && nextTables.day_logs.size === 0;
+  const prevHasTasksOrLogs =
+    prevTables.tasks.size > 0 || prevTables.day_logs.size > 0;
+  const preventEmptyTasksOverwrite =
+    localHasNoTasksOrLogs &&
+    prevHasTasksOrLogs &&
+    (!explicitDeletedTaskIds || explicitDeletedTaskIds.size === 0);
+
+  const results = await Promise.all([
     syncSingleKeyTable(supabase, "categories", "id", userId, prevTables.categories, nextTables.categories, "user_id,id"),
     syncSingleKeyTable(supabase, "tags", "id", userId, prevTables.tags, nextTables.tags, "user_id,id"),
-    syncSingleKeyTable(supabase, "tasks", "id", userId, prevTables.tasks, nextTables.tasks, "id"),
+    syncSingleKeyTable(supabase, "tasks", "id", userId, prevTables.tasks, nextTables.tasks, "id", false, preventEmptyTasksOverwrite),
     syncSingleKeyTable(supabase, "recurring_tasks", "id", userId, prevTables.recurring_tasks, nextTables.recurring_tasks, "id"),
-    syncSingleKeyTable(supabase, "day_logs", "date", userId, prevTables.day_logs, nextTables.day_logs, "user_id,date"),
+    syncSingleKeyTable(supabase, "day_logs", "date", userId, prevTables.day_logs, nextTables.day_logs, "user_id,date", true, preventEmptyTasksOverwrite),
     syncSingleKeyTable(supabase, "meal_bank", "id", userId, prevTables.meal_bank, nextTables.meal_bank, "user_id,id"),
-    syncSingleKeyTable(supabase, "grocery_store", "week_key", userId, prevTables.grocery_store, nextTables.grocery_store, "user_id,week_key"),
-    syncSingleKeyTable(supabase, "weekly_goals", "week_key", userId, prevTables.weekly_goals, nextTables.weekly_goals, "user_id,week_key"),
-    syncSingleKeyTable(supabase, "weekly_journal", "week_key", userId, prevTables.weekly_journal, nextTables.weekly_journal, "user_id,week_key"),
-    syncSingleKeyTable(supabase, "monthly_milestones", "month_key", userId, prevTables.monthly_milestones, nextTables.monthly_milestones, "user_id,month_key"),
+    syncSingleKeyTable(supabase, "grocery_store", "week_key", userId, prevTables.grocery_store, nextTables.grocery_store, "user_id,week_key", true),
+    syncSingleKeyTable(supabase, "weekly_goals", "week_key", userId, prevTables.weekly_goals, nextTables.weekly_goals, "user_id,week_key", true),
+    syncSingleKeyTable(supabase, "weekly_journal", "week_key", userId, prevTables.weekly_journal, nextTables.weekly_journal, "user_id,week_key", true),
+    syncSingleKeyTable(supabase, "monthly_milestones", "month_key", userId, prevTables.monthly_milestones, nextTables.monthly_milestones, "user_id,month_key", true),
   ]);
+
+  return results.some(Boolean);
+}
+
+/**
+ * Pushes only local table diffs to Supabase without refetching all tables or
+ * overwriting optimistic local state.
+ */
+export async function pushLocalSnapshotDiffs(
+  supabase: SupabaseClient,
+  userId: string,
+  prevTables: SerializedTables,
+  currentSnapshot: PlannerSnapshot,
+  explicitDeletedTaskIds?: Set<string>
+): Promise<{
+  nextTables: SerializedTables;
+  hadChanges: boolean;
+}> {
+  const nextTables = serializeSnapshotToTables(userId, currentSnapshot);
+  const hadChanges = await syncTableDiffs(
+    supabase,
+    userId,
+    prevTables,
+    nextTables,
+    explicitDeletedTaskIds
+  );
+  return { nextTables, hadChanges };
+}
+
+export function formatSupabaseError(
+  err: unknown,
+  fallback = "Supabase request failed"
+): string {
+  if (err instanceof Error && err.message) return err.message;
+  if (err && typeof err === "object") {
+    const e = err as {
+      message?: unknown;
+      details?: unknown;
+      hint?: unknown;
+      code?: unknown;
+    };
+    const parts: string[] = [];
+    if (typeof e.message === "string" && e.message.trim()) {
+      parts.push(e.message.trim());
+    }
+    if (typeof e.details === "string" && e.details.trim()) {
+      parts.push(e.details.trim());
+    }
+    if (typeof e.hint === "string" && e.hint.trim()) {
+      parts.push(`Hint: ${e.hint.trim()}`);
+    }
+    if (parts.length > 0) {
+      return typeof e.code === "string" && e.code
+        ? `[${e.code}] ${parts.join(" — ")}`
+        : parts.join(" — ");
+    }
+  }
+  return fallback;
 }
 
 export async function upsertDailyTaskAndLog(
@@ -1385,7 +1567,13 @@ export async function upsertDailyTaskAndLog(
 
   const upsertedDayLogRows: Record<string, unknown>[] = [];
   for (const [dKey, dVal] of dayLogMap.entries()) {
-    upsertedDayLogRows.push(buildDayLogRow(userId, dKey, dVal, nowIso));
+    const isCalendarDay = Boolean(parseLocalDateParts(dKey));
+    const hasScheduledItems = (dVal?.items || []).some(
+      (i) => i && !i.isGhost && !isRecurringInstance(i)
+    );
+    if ((isCalendarDay && hasScheduledItems) || hasDayLogContent(dVal)) {
+      upsertedDayLogRows.push(buildDayLogRow(userId, dKey, dVal, nowIso));
+    }
   }
 
   if (upsertedDayLogRows.length > 0) {
@@ -1399,6 +1587,28 @@ export async function upsertDailyTaskAndLog(
   }
 
   return { upsertedTaskRows, upsertedDayLogRows };
+}
+
+export async function deleteTaskRowsImmediate(
+  supabase: SupabaseClient,
+  userId: string,
+  taskIds: string[]
+): Promise<string[]> {
+  const uniqueIds = Array.from(new Set(taskIds.filter((id) => typeof id === "string" && id.trim() !== "")));
+  if (uniqueIds.length === 0) return [];
+
+  const { error } = await supabase
+    .from("tasks")
+    .delete()
+    .eq("user_id", userId)
+    .in("id", uniqueIds);
+
+  if (error) {
+    console.error("[Stride Sync] Failed to delete task(s):", error);
+    throw error;
+  }
+
+  return uniqueIds;
 }
 
 export async function upsertRecurringTaskRow(
@@ -1651,51 +1861,17 @@ export async function safeSyncSnapshotWithCloud(
     { isTimestamped: true, preventEmptyOverwrite: true }
   );
 
-  const applyTableOps = async (
-    table: string,
-    keyCol: string,
-    conflictTarget: string,
-    upserts: Record<string, unknown>[],
-    deletes: string[],
-    withUpdatedAt = false
-  ) => {
-    if (upserts.length > 0) {
-      const nowIso = new Date().toISOString();
-      const payload = withUpdatedAt
-        ? upserts.map((r) => ({ ...r, updated_at: r.updated_at || nowIso }))
-        : upserts;
-      const { error } = await supabase
-        .from(table)
-        .upsert(payload, { onConflict: conflictTarget });
-      if (error) {
-        console.error(`[Stride Sync] Upsert error on ${table}:`, error);
-        throw error;
-      }
-    }
-    if (deletes.length > 0) {
-      const { error } = await supabase
-        .from(table)
-        .delete()
-        .eq("user_id", userId)
-        .in(keyCol, deletes);
-      if (error) {
-        console.error(`[Stride Sync] Delete error on ${table}:`, error);
-        throw error;
-      }
-    }
-  };
-
   await Promise.all([
-    applyTableOps("categories", "id", "user_id,id", catRes.upserts, catRes.deletes),
-    applyTableOps("tags", "id", "user_id,id", tagRes.upserts, tagRes.deletes),
-    applyTableOps("tasks", "id", "id", taskRes.upserts, taskRes.deletes),
-    applyTableOps("recurring_tasks", "id", "id", recurRes.upserts, recurRes.deletes),
-    applyTableOps("day_logs", "date", "user_id,date", dayLogRes.upserts, dayLogRes.deletes, true),
-    applyTableOps("meal_bank", "id", "user_id,id", mealRes.upserts, mealRes.deletes),
-    applyTableOps("grocery_store", "week_key", "user_id,week_key", groceryRes.upserts, groceryRes.deletes, true),
-    applyTableOps("weekly_goals", "week_key", "user_id,week_key", goalsRes.upserts, goalsRes.deletes, true),
-    applyTableOps("weekly_journal", "week_key", "user_id,week_key", journalRes.upserts, journalRes.deletes, true),
-    applyTableOps("monthly_milestones", "month_key", "user_id,month_key", milestoneRes.upserts, milestoneRes.deletes, true),
+    applyTableMutations(supabase, "categories", "id", userId, "user_id,id", catRes.upserts, catRes.deletes),
+    applyTableMutations(supabase, "tags", "id", userId, "user_id,id", tagRes.upserts, tagRes.deletes),
+    applyTableMutations(supabase, "tasks", "id", userId, "id", taskRes.upserts, taskRes.deletes),
+    applyTableMutations(supabase, "recurring_tasks", "id", userId, "id", recurRes.upserts, recurRes.deletes),
+    applyTableMutations(supabase, "day_logs", "date", userId, "user_id,date", dayLogRes.upserts, dayLogRes.deletes, true),
+    applyTableMutations(supabase, "meal_bank", "id", userId, "user_id,id", mealRes.upserts, mealRes.deletes),
+    applyTableMutations(supabase, "grocery_store", "week_key", userId, "user_id,week_key", groceryRes.upserts, groceryRes.deletes, true),
+    applyTableMutations(supabase, "weekly_goals", "week_key", userId, "user_id,week_key", goalsRes.upserts, goalsRes.deletes, true),
+    applyTableMutations(supabase, "weekly_journal", "week_key", userId, "user_id,week_key", journalRes.upserts, journalRes.deletes, true),
+    applyTableMutations(supabase, "monthly_milestones", "month_key", userId, "user_id,month_key", milestoneRes.upserts, milestoneRes.deletes, true),
   ]);
 
   const syncedTables: SerializedTables = {

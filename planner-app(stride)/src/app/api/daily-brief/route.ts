@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { authenticateApiKey, createAdminClient } from "@/lib/supabase/server";
+import { fetchAllPaginatedRows } from "@/lib/supabase/sync";
 import {
   doesRuleMatchDate,
   formatLocalDateKey,
@@ -109,44 +110,51 @@ export async function GET(request: Request) {
 
     const admin = createAdminClient();
 
-    const [tasksRes, recurringRes, tagsRes, categoriesRes] = await Promise.all([
-      admin
-        .from("tasks")
-        .select("id, master_id, text, date, time, tag_id, completed, is_starred, is_priority, in_bank, deleted_at")
-        .eq("user_id", auth.userId)
-        .is("deleted_at", null),
-      admin
-        .from("recurring_tasks")
-        .select("id, text, tag_id, time, notes, is_starred, is_priority, is_goal, start_date, frequency, days_of_week, end_date, completed_dates, deleted_dates")
-        .eq("user_id", auth.userId),
-      admin
-        .from("tags")
-        .select("id, name, category_id")
-        .eq("user_id", auth.userId),
-      admin
-        .from("categories")
-        .select("id, name")
-        .eq("user_id", auth.userId),
+    const [allTasks, recurringRaw, tagRows, categoryRows] = await Promise.all([
+      fetchAllPaginatedRows<DbTaskRow>((from, to, includeCount) =>
+        admin
+          .from("tasks")
+          .select(
+            "id, master_id, text, date, time, tag_id, completed, is_starred, is_priority, in_bank, deleted_at",
+            includeCount ? { count: "exact" } : undefined
+          )
+          .eq("user_id", auth.userId)
+          .is("deleted_at", null)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllPaginatedRows<DbRecurringRow>((from, to, includeCount) =>
+        admin
+          .from("recurring_tasks")
+          .select(
+            "id, text, tag_id, time, notes, is_starred, is_priority, is_goal, start_date, frequency, days_of_week, end_date, completed_dates, deleted_dates",
+            includeCount ? { count: "exact" } : undefined
+          )
+          .eq("user_id", auth.userId)
+          .order("created_at", { ascending: false })
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllPaginatedRows<DbTagRow>((from, to, includeCount) =>
+        admin
+          .from("tags")
+          .select("id, name, category_id", includeCount ? { count: "exact" } : undefined)
+          .eq("user_id", auth.userId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
+      fetchAllPaginatedRows<DbCategoryRow>((from, to, includeCount) =>
+        admin
+          .from("categories")
+          .select("id, name", includeCount ? { count: "exact" } : undefined)
+          .eq("user_id", auth.userId)
+          .order("id", { ascending: true })
+          .range(from, to)
+      ),
     ]);
 
-    if (tasksRes.error || recurringRes.error || tagsRes.error || categoriesRes.error) {
-      return NextResponse.json(
-        {
-          error:
-            tasksRes.error?.message ||
-            recurringRes.error?.message ||
-            tagsRes.error?.message ||
-            categoriesRes.error?.message ||
-            "Failed to query planner data",
-        },
-        { status: 500 }
-      );
-    }
-
-    const allTasks = (tasksRes.data || []) as DbTaskRow[];
-    const recurringRules = ((recurringRes.data || []) as DbRecurringRow[]).map(toRecurringRule);
-    const tagRows = (tagsRes.data || []) as DbTagRow[];
-    const categoryRows = (categoriesRes.data || []) as DbCategoryRow[];
+    const recurringRules = recurringRaw.map(toRecurringRule);
 
     const categoriesById = new Map(categoryRows.map((c) => [c.id, c.name]));
     const tagsById = new Map(

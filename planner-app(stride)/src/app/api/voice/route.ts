@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { authenticateApiKey, createAdminClient } from "@/lib/supabase/server";
+import { fetchAllPaginatedRows } from "@/lib/supabase/sync";
 import {
   doesRuleMatchDate,
   formatLocalDateKey,
@@ -124,27 +125,33 @@ export async function POST(request: Request) {
       const todayKey = formatLocalDateKey(new Date());
       const targetDate = parsed.date || todayKey;
 
-      const [tasksRes, recurringRes] = await Promise.all([
-        admin
-          .from("tasks")
-          .select("id, master_id, text, date, time, tag_id, completed, is_priority, is_starred, in_bank")
-          .eq("user_id", auth.userId)
-          .is("deleted_at", null),
-        admin
-          .from("recurring_tasks")
-          .select("id, text, tag_id, time, notes, is_starred, is_priority, is_goal, start_date, frequency, days_of_week, end_date, completed_dates, deleted_dates")
-          .eq("user_id", auth.userId),
+      const [allTasks, recurringRules] = await Promise.all([
+        fetchAllPaginatedRows<DbTaskRow>((from, to, includeCount) =>
+          admin
+            .from("tasks")
+            .select(
+              "id, master_id, text, date, time, tag_id, completed, is_priority, is_starred, in_bank",
+              includeCount ? { count: "exact" } : undefined
+            )
+            .eq("user_id", auth.userId)
+            .is("deleted_at", null)
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: true })
+            .range(from, to)
+        ),
+        fetchAllPaginatedRows<DbRecurringRow>((from, to, includeCount) =>
+          admin
+            .from("recurring_tasks")
+            .select(
+              "id, text, tag_id, time, notes, is_starred, is_priority, is_goal, start_date, frequency, days_of_week, end_date, completed_dates, deleted_dates",
+              includeCount ? { count: "exact" } : undefined
+            )
+            .eq("user_id", auth.userId)
+            .order("created_at", { ascending: false })
+            .order("id", { ascending: true })
+            .range(from, to)
+        ),
       ]);
-
-      if (tasksRes.error || recurringRes.error) {
-        return NextResponse.json(
-          { error: tasksRes.error?.message || recurringRes.error?.message },
-          { status: 500 }
-        );
-      }
-
-      const allTasks = (tasksRes.data || []) as DbTaskRow[];
-      const recurringRules = (recurringRes.data || []) as DbRecurringRow[];
 
       if (parsed.queryScope === "bank") {
         const bankItems = allTasks

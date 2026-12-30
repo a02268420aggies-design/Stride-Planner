@@ -2,7 +2,7 @@
 
 import React, { useState } from "react";
 import { CloudUpload, Loader2, Sparkles, X } from "lucide-react";
-import type { LocalStorageSummary } from "@/lib/supabase/sync";
+import { formatSupabaseError, type LocalStorageSummary } from "@/lib/supabase/sync";
 
 export function LocalMigrationModal({
   summary,
@@ -24,7 +24,7 @@ export function LocalMigrationModal({
     try {
       await onImport();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Import failed. Please try again.");
+      setError(formatSupabaseError(err, "Import failed. Please try again."));
       setImporting(false);
     }
   };
