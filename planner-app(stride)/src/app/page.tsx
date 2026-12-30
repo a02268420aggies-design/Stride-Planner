@@ -330,8 +330,6 @@ const ManageCategoriesModal = ({
   onReassignTagCategory,
   onDeleteTag,
   taskBank,
-  dataStore,
-  recurringTasks,
 }: {
   isOpen: boolean;
   onClose: () => void;
@@ -342,8 +340,6 @@ const ManageCategoriesModal = ({
   onReassignTagCategory: (tagId: string, newCategoryId: string) => void;
   onDeleteTag: (tagId: string) => void;
   taskBank: MasterTask[];
-  dataStore: TaskData;
-  recurringTasks: RecurringTask[];
 }) => {
   const [newCatName, setNewCatName] = useState("");
 
@@ -357,6 +353,26 @@ const ManageCategoriesModal = ({
     return () => window.removeEventListener("keydown", handleKeyDown);
   }, [isOpen, onClose]);
 
+  const tagTaskCounts = useMemo(() => {
+    // Match the Task Bank by counting only unique active/unarchived master tasks per tag.
+    // Historical, completed, archived, and repeated daily occurrences in dataStore are excluded.
+    const uniqueByTag = new Map<string, Set<string>>();
+    for (const t of taskBank) {
+      if (!t.tag_id) continue;
+      let ids = uniqueByTag.get(t.tag_id);
+      if (!ids) {
+        ids = new Set<string>();
+        uniqueByTag.set(t.tag_id, ids);
+      }
+      ids.add(t.id);
+    }
+    const counts: Record<string, number> = {};
+    uniqueByTag.forEach((ids, tagId) => {
+      counts[tagId] = ids.size;
+    });
+    return counts;
+  }, [taskBank]);
+
   if (!isOpen) return null;
 
   const handleAddSubmit = (e?: React.FormEvent) => {
@@ -367,23 +383,7 @@ const ManageCategoriesModal = ({
     setNewCatName("");
   };
 
-  const getTagTaskCount = (tagId: string): number => {
-    let count = 0;
-    for (const t of taskBank) {
-      if (t.tag_id === tagId) count++;
-    }
-    for (const day of Object.values(dataStore)) {
-      if (day && Array.isArray(day.items)) {
-        for (const t of day.items) {
-          if (t.tag_id === tagId) count++;
-        }
-      }
-    }
-    for (const rt of (recurringTasks || [])) {
-      if (rt.tag_id === tagId) count++;
-    }
-    return count;
-  };
+  const getTagTaskCount = (tagId: string): number => tagTaskCounts[tagId] ?? 0;
 
   const getCategoryTagCount = (catId: string): number => {
     return tags.filter((t) => (t.category_id || "general") === catId).length;
@@ -6291,8 +6291,6 @@ export default function Home() {
         }}
         onDeleteTag={handleDeleteTag}
         taskBank={taskBank}
-        dataStore={dataStore}
-        recurringTasks={recurringTasks}
       />
 
       {/* Edit Task Modal */}
