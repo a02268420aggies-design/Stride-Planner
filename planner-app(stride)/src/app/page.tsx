@@ -3290,26 +3290,49 @@ export default function Home() {
     let remY = huddleYesterdayItems.length;
     let remB = huddleBufferItems.length;
 
+    if (source === 'yesterday') {
+      // Clone Yesterday's leftover task to Today without modifying or deleting the original row.
+      remY -= 1;
+      setHuddleYesterdayItems(prev => prev.filter(t => t.id !== task.id));
+
+      const todayKey = getDateKey(new Date());
+      const masterTask = taskBank.find(t => t.id === task.master_id);
+      const clonedText =
+        task.text ||
+        task.title ||
+        task.name ||
+        task.label ||
+        masterTask?.text ||
+        masterTask?.title ||
+        masterTask?.name ||
+        masterTask?.label;
+      const clonedTask: MasterTask = {
+        ...(masterTask || {}),
+        id: task.master_id || task.id,
+        text: clonedText,
+        tag_id: task.tag_id ?? masterTask?.tag_id,
+        time: task.time ?? masterTask?.time,
+        notes: task.notes ?? masterTask?.notes,
+        is_priority: task.is_priority,
+        is_goal: Boolean(task.is_goal ?? masterTask?.is_goal),
+        reminderTime: task.reminderTime ?? masterTask?.reminderTime,
+        isReminderActive: task.isReminderActive ?? masterTask?.isReminderActive,
+        nudgeDate: task.nudgeDate ?? masterTask?.nudgeDate,
+      };
+      scheduleTaskToDay(clonedTask, todayKey);
+      checkHuddleCompletion(remY, remB);
+      return;
+    }
 
     // 1. Remove from source array natively
-    if (source === 'yesterday') {
-      const d = new Date(); d.setDate(d.getDate() - 1);
-      const yStr = getDateKey(d);
-      setDataStore(prev => {
-        const bd = prev[yStr];
-        if (!bd) return prev;
-        return { ...prev, [yStr]: { ...bd, items: bd.items.filter(t => t.id !== task.id) }};
-      });
-      setHuddleYesterdayItems(prev => prev.filter(t => t.id !== task.id));
-    } else {
-      remB -= 1;
-      setDataStore(prev => {
-        const bd = prev["BUFFER"];
-        if (!bd) return prev;
-        return { ...prev, "BUFFER": { ...bd, items: bd.items.filter(t => t.id !== task.id) }};
-      });
-      setHuddleBufferItems(prev => prev.filter(t => t.id !== task.id));
-    }
+    remB -= 1;
+    setDataStore(prev => {
+      const bd = prev["BUFFER"];
+      if (!bd) return prev;
+      return { ...prev, "BUFFER": { ...bd, items: bd.items.filter(t => t.id !== task.id) }};
+    });
+    setHuddleBufferItems(prev => prev.filter(t => t.id !== task.id));
+
     // 2. Add to today by treating it essentially as a master item extraction
     const masterTask = taskBank.find(t => t.id === task.master_id) || task;
     const finalTask = { ...masterTask, is_priority: task.is_priority }; // maintain new priority override if toggled in huddle
